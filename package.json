@@ -1,0 +1,29 @@
+{
+  "name": "agent-orrery",
+  "version": "0.1.0",
+  "description": "A 3D orrery in a browser tab that shows your Claude Code agents as planets and moons.",
+  "private": true,
+  "type": "module",
+  "license": "MIT",
+  "author": "Tensor Group",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "test": "vitest run && node --test \"bridge/test/*.test.mjs\" && claude plugin test .",
+    "typecheck": "tsc -p . && tsc -p web",
+    "build": "vite build web",
+    "dev": "vite web",
+    "smoke": "node scripts/smoke.mjs",
+    "frametime": "node scripts/frametime.mjs"
+  },
+  "devDependencies": {
+    "@types/three": "0.187.0",
+    "jsdom": "31.0.1",
+    "playwright": "1.65.1",
+    "three": "0.187.0",
+    "typescript": "7.0.2",
+    "vite": "8.4.0",
+    "vitest": "5.1.2"
+  }
+}
