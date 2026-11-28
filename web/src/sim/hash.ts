@@ -40,3 +40,13 @@ export function orbitElements(id: string): OrbitElements {
     spin: C.SPIN_MIN + hash01(id, 'spin') * (C.SPIN_MAX - C.SPIN_MIN),
   }
 }
+
+/** A small seeded random number generator that returns 0 to 1. */
+export function mulberry32(a: number): () => number {
+  return () => {
+    a = (a + 0x6d2b79f5) | 0
+    let t = Math.imul(a ^ (a >>> 15), 1 | a)
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296
+  }
+}

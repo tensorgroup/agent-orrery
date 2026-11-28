@@ -2,6 +2,7 @@
 // It uses the same Source interface as the live bridge.
 import { SNAPSHOT_VERSION, type AgentRow, type Snapshot, type Status } from '../../../contract/snapshot'
 import type { Source } from './live'
+import { mulberry32 } from '../sim/hash'
 
 /** The demo loops after 5 minutes. */
 export const DEMO_LOOP_MS = 300_000
@@ -56,16 +57,6 @@ const SPECS: Spec[] = [
   { id: 'm6', parentId: 'p5', name: 'survey', label: 'Read the papers', model: FABLE, effort: 'max', start: 105, rate: 750, window: 200_000, end: { at: 130, status: 'stopped' } },
   { id: 'm7', parentId: 'p5', name: 'notes', label: 'Write the notes', model: SONNET, effort: 'low', start: 110, rate: 500, window: 200_000, finalAt: 243, pause: { from: 170, to: 210, status: 'idle' } },
 ]
-
-/** A small seeded random number generator that returns 0 to 1. */
-function mulberry32(a: number): () => number {
-  return () => {
-    a = (a + 0x6d2b79f5) | 0
-    let t = Math.imul(a ^ (a >>> 15), 1 | a)
-    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t
-    return ((t ^ (t >>> 14)) >>> 0) / 4294967296
-  }
-}
 
 /** Each loop uses fresh ids, so the page sees clean ends and new bodies. */
 const tag = (id: string, loop: number): string => (id === 'main' ? id : `${id}~${loop}`)

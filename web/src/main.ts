@@ -1,9 +1,17 @@
 import './style.css'
+import type { Vector3 } from 'three'
 import { emptySession, type Snapshot } from '../../contract/snapshot'
 import { createDemo, createLoadFixture, demoSnapshot } from './data/demo'
 import { connectLive, type ConnState, type Source } from './data/live'
-import { C } from './sim/constants'
-import { applySnapshot, createWorld, stepWorld } from './sim/system'
+import { createBodies, drawPositions, isSunBody } from './render/bodies'
+import { R } from './render/constants'
+import { adaptPixelRatio, startLoop, type PixelState } from './render/loop'
+import { pickBody } from './render/pick'
+import { createStage, type Stage } from './render/scene'
+import { createSky } from './render/sky'
+import { createSun } from './render/sun'
+import { applySnapshot, buildTree, createWorld, stepWorld, type Body, type World } from './sim/system'
+import { renderControls } from './ui/controls'
 import { renderHeader } from './ui/header'
 import { renderTree } from './ui/tree'
 
@@ -19,6 +27,8 @@ const STATUS_TEXT: Record<ConnState, string> = {
 const header = document.getElementById('header')!
 const tree = document.getElementById('tree')!
 const statusLine = document.getElementById('status')!
+const stageEl = document.getElementById('stage')!
+const controlsEl = document.getElementById('controls')!
 
 // URL parameters. ?demo=1 and load=<n> need no pairing.
 const params = new URLSearchParams(window.location.search)
@@ -51,14 +61,21 @@ const world = createWorld()
 let snap: Snapshot = emptySession(now())
 let conn: ConnState = 'connecting'
 let selected: string | null = null
+let speed = 1
+let stage: Stage | null = null
+let noGl = false
 
 function draw(): void {
   renderHeader(header, snap, conn, now())
-  renderTree(tree, snap, selected, (id) => {
-    selected = id
-    draw()
-  })
-  statusLine.textContent = STATUS_TEXT[conn]
+  renderTree(tree, snap, selected, select)
+  statusLine.textContent = noGl ? 'This browser cannot show WebGL. The agent tree still works.' : STATUS_TEXT[conn]
+}
+
+/** Select a body. The camera then follows it. */
+function select(id: string | null): void {
+  selected = id
+  stage?.follow(id)
+  draw()
 }
 
 function feed(s: Snapshot): void {
@@ -118,16 +135,107 @@ source.subscribe(
   },
 )
 
-// Step the simulation each frame. A fixed clock moves with these frame times.
-let lastFrame: number | null = null
-function frame(ts: number): void {
-  const dt = lastFrame === null ? 0 : Math.min(Math.max((ts - lastFrame) / 1000, 0), C.DT_MAX)
-  lastFrame = ts
-  stepWorld(world, dt)
-  if (fixedClock) advanceClock(dt * 1000)
-  requestAnimationFrame(frame)
+/** The outer edge of the sun's system: the outermost apoapsis plus that body's own extent. */
+function systemRadius(w: World): number {
+  let r = 0
+  for (const b of w.bodies.values()) {
+    if (isSunBody(b)) r = Math.max(r, b.r.x)
+    else if (b.level === 1 && b.phase !== 'gone') r = Math.max(r, b.a.x * (1 + b.el.e) + b.extent)
+  }
+  return r
 }
-requestAnimationFrame(frame)
+
+// The renderer. Without WebGL the page still shows the header and the tree.
+const canvas = document.createElement('canvas')
+stageEl.append(canvas)
+try {
+  stage = createStage(canvas)
+} catch {
+  stage = null
+  noGl = true
+  canvas.remove()
+}
+
+if (stage) {
+  const st = stage
+  const sky = createSky(st.renderer)
+  st.scene.add(sky.object)
+  const sun = createSun()
+  st.scene.add(sun.object)
+  const bodies = createBodies(st)
+  let pos = new Map<string, Vector3>()
+
+  renderControls(controlsEl, {
+    speed,
+    onSpeed: (s) => {
+      speed = s
+    },
+    onFit: () => {
+      st.fit()
+      select(null)
+    },
+  })
+
+  // The fit radius changes slowly, so set it each second. The first call snaps the camera.
+  st.fitTo(systemRadius(world))
+  window.setInterval(() => st.fitTo(systemRadius(world)), 1000)
+
+  // A click (not a drag) picks the nearest body under the pointer.
+  let down: { x: number; y: number } | null = null
+  canvas.addEventListener('pointerdown', (e) => {
+    down = { x: e.clientX, y: e.clientY }
+  })
+  canvas.addEventListener('pointerup', (e) => {
+    if (!down || Math.hypot(e.clientX - down.x, e.clientY - down.y) > 5) return
+    down = null
+    const rect = canvas.getBoundingClientRect()
+    const x = ((e.clientX - rect.left) / rect.width) * 2 - 1
+    const y = -((e.clientY - rect.top) / rect.height) * 2 + 1
+    const id = pickBody(st, world, x, y)
+    if (id !== null) select(id)
+  })
+
+  const pxMax = Math.min(window.devicePixelRatio || 1, R.PIXEL_RATIO_MAX)
+  let px: PixelState = { ratio: pxMax, frames: [], stableSince: performance.now() }
+
+  // Each frame: step the simulation, then draw it. A fixed clock moves with these frame times.
+  startLoop((dt) => {
+    stepWorld(world, dt, speed)
+    if (fixedClock) advanceClock(dt * 1000)
+    pos = drawPositions(world, buildTree(world))
+    bodies.sync(world, pos)
+    let sunBody: Body | null = null
+    for (const b of world.bodies.values()) if (isSunBody(b) && b.phase !== 'gone') sunBody = b
+    if (sunBody) {
+      sun.surface.userData.bodyId = sunBody.id
+      st.pickables.set(sunBody.id, sun.surface)
+      sun.object.position.copy(pos.get(sunBody.id)!)
+      sun.update(sunBody.row, sunBody.r.x, world.t)
+    } else {
+      sun.update(null, 0, world.t)
+      for (const [id, o] of st.pickables) if (o === sun.surface) st.pickables.delete(id)
+    }
+    st.update(dt, (id) => {
+      const p = pos.get(id)
+      const b = world.bodies.get(id)
+      // Only a live body can be followed. An ended body returns the camera to fit.
+      return p && b && (b.phase === 'forming' || b.phase === 'orbit') ? { p, r: b.r.x } : null
+    }, () => {
+      // The followed body ended: the tree row is no longer selected.
+      selected = null
+      draw()
+    })
+    st.render()
+    px = adaptPixelRatio(px, dt * 1000, performance.now(), pxMax)
+    st.setPixelRatio(px.ratio)
+  })
+} else {
+  // No renderer: the simulation still steps, so the fixed clock still moves.
+  startLoop((dt) => {
+    stepWorld(world, dt, speed)
+    if (fixedClock) advanceClock(dt * 1000)
+  })
+}
 
 // The session time in the header changes each second.
 window.setInterval(draw, 1000)
