@@ -1,0 +1,451 @@
+import type { On, ProcessSpawnRequest } from 'claude-code'
+import { type Engine, expect, mock, test } from 'claude-code/testing'
+
+const DATA = '/home/someone/.claude/plugins/data/agent-orrery-inline'
+const START = { cwd: '/work/project', surface: 'terminal', isInteractive: true } as const
+const HEX64 = /^[0-9a-f]{64}$/
+const NOW = 1_000_000
+
+type Fetch = { url: string; method: string | undefined; socketPath: string | undefined; body: unknown }
+
+type WorldOptions = {
+  /** What `node --version` prints. 'missing' makes the call reject. */
+  node?: string
+  /** Each bridge spawn, in order, gets the next entry. 'silent' writes nothing and stays up. */
+  bridges?: Array<'ready' | 'rotated' | 'silent' | 'exits'>
+  /** The status the fake bridge answers to POST /snapshot. */
+  snapshotStatus?: number
+  data?: string
+  sysname?: string
+  /** State the plugin finds at start, by key, as the atoms keep it. */
+  seed?: Record<string, { shape: string; value: unknown }>
+}
+
+/** Fakes for everything beneath the plugin. The arrays record what the plugin did. */
+function world(on: On, opts: WorldOptions = {}) {
+  const clock = mock.clock(on, { now: NOW })
+  const spawns: ProcessSpawnRequest[] = []
+  const runs: string[][] = []
+  const fetches: Fetch[] = []
+  const commands: Array<Record<string, unknown>> = []
+  const sets: Array<{ key: string; value: unknown }> = []
+  const stopped: number[] = []
+  const agents: unknown[] = []
+  const hold: { snapshot: Promise<void> | null } = { snapshot: null }
+  const bridges = [...(opts.bridges ?? [])]
+  let bridgeCount = 0
+
+  on('command.register', (_, e) => {
+    commands.push({ ...e })
+    return { value: { command: e.name } }
+  })
+  on('session.start', (_, e) => ({ cwd: e.cwd }))
+  on('session.end', (_, e) => ({ sessionId: e.sessionId }))
+  on('ui.log', () => ({ value: undefined }))
+  on('session.model', () => ({ value: 'Opus 5.5' }))
+  on('session.machine', () => ({
+    value: { sysname: opts.sysname ?? 'Darwin', release: '27.2.0', machine: 'arm64', packageManagers: [], runtimes: ['node'] },
+  }))
+  on('session.usage', () => ({
+    value: { startedAt: 900_000, context: { tokens: 1000, window: 200_000 }, rateLimits: [], cost: { usd: 0.5 } },
+  }))
+  on('agent.list', () => ({ value: agents as never }))
+  on('agent.limits', () => ({ value: { concurrent: 10, depth: 3, isBackgroundEnabled: true } }))
+  on('process.hookEnv', () => ({ value: { CLAUDE_PLUGIN_DATA: opts.data ?? DATA, CLAUDE_PID: '4242', CLAUDECODE: '1' } }))
+  on('process.run', (_, e) => {
+    runs.push([...e.argv])
+    if (e.argv[0] === 'node') {
+      if (opts.node === 'missing') throw new Error('spawn node ENOENT')
+      return { value: { exitCode: 0, stdout: `${opts.node ?? 'v22.11.0'}\n`, stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }
+    }
+    const out = e.argv[0] === 'mktemp' ? '/tmp/tmp.Ab12Cd\n' : ''
+    return { value: { exitCode: 0, stdout: out, stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }
+  })
+  on('process.spawn', async function* (_, e, next) {
+    spawns.push(e)
+    if (e.argv[0] !== 'node') return { value: { code: 0, signal: null } }
+    const index = bridgeCount++
+    const kind = bridges.shift() ?? 'ready'
+    const argv = e.argv
+    const socket = argv[argv.indexOf('--socket') + 1]
+    const portAt = argv.indexOf('--port')
+    const port = kind === 'rotated' ? 5555 : portAt >= 0 ? Number(argv[portAt + 1]) : 4100
+    if (kind === 'exits') {
+      yield { stream: 'stderr' as const, text: 'orrery bridge: socket in use\n' }
+      return { value: { code: 1, signal: null } }
+    }
+    if (kind !== 'silent') {
+      const line = JSON.stringify({ port, socket, rotated: kind === 'rotated' })
+      yield { stream: 'stdout' as const, text: line.slice(0, 10) }
+      yield { stream: 'stderr' as const, text: 'orrery bridge: listening\n' }
+      yield { stream: 'stdout' as const, text: line.slice(10) + '\n' }
+    }
+    await new Promise<void>(r => next.signal.addEventListener('abort', () => r()))
+    stopped.push(index)
+    return { value: { code: null, signal: 'SIGTERM' } }
+  })
+  on('http.fetch', async (_, e) => {
+    const body = typeof e.init?.body === 'string' && e.init.body !== '' ? JSON.parse(e.init.body) : undefined
+    fetches.push({ url: e.url, method: e.init?.method, socketPath: e.init?.socketPath, body })
+    if (e.url.endsWith('/pair-code')) return { value: { status: 200, ok: true, headers: {}, text: '{"code":"c0de"}' } }
+    if (hold.snapshot) await hold.snapshot
+    const status = opts.snapshotStatus ?? 204
+    return { value: { status, ok: status < 300, headers: {}, text: '' } }
+  })
+  on('state.get', async (_, e, next) => {
+    const read = await next(e)
+    const seeded = opts.seed?.[e.key]
+    // A seeded value keeps the version the kit has, so the plugin's writes over it land.
+    return read.value?.version === 0 && seeded ? { value: { value: seeded, version: 0 } } : read
+  })
+  on('state.set', async (_, e, next) => {
+    sets.push({ key: e.key, value: e.value })
+    return next(e)
+  })
+
+  const bridgeSpawns = () => spawns.filter(s => s.argv[0] === 'node')
+  const snapshots = () => fetches.filter(f => f.url.endsWith('/snapshot'))
+  const lastSet = (key: string) => [...sets].reverse().find(s => s.key === key)?.value as { shape: string; value: Record<string, unknown> } | undefined
+  return { clock, spawns, runs, fetches, commands, sets, stopped, agents, hold, bridgeSpawns, snapshots, lastSet }
+}
+
+const orrery = ($: Engine, args = '') =>
+  $.command.run({ command: 'orrery', args } as never) as Promise<{ text?: string; isTextDisplayOnly?: true }>
+
+const agent = (id: string, label = 'working') => ({
+  id, description: 'desc ' + id, type: 'general-purpose', label, tokenCount: 10, startTime: 950_000, status: 'running',
+  kind: 'local_agent', taskStatus: 'running', cwd: '/work/project', tokenSamples: [], hasRow: true,
+})
+
+test('/orrery starts the bridge with an absolute path, the plugin root as cwd, and the secret on stdin only', async ($, on) => {
+  const w = world(on)
+  await $.session.start(START)
+  await orrery($)
+
+  const [spawn] = w.bridgeSpawns()
+  expect(w.bridgeSpawns()).toHaveLength(1)
+  const argv = spawn!.argv
+  const script = argv[1]!
+  expect(script.startsWith('/')).toBe(true)
+  expect(script.endsWith('/bridge/server.mjs')).toBe(true)
+  const root = script.slice(0, -'/bridge/server.mjs'.length)
+  expect(spawn!.cwd).toBe(root)
+  expect(argv).toEqual(['node', script, '--socket', argv[3], '--dist', `${root}/web/dist`, '--parent-pid', '4242'])
+  expect(spawn!.env).toEqual({ CLAUDE_PLUGIN_DATA: DATA, CLAUDE_PID: '4242', CLAUDECODE: '1' })
+
+  const input = spawn!.input ?? ''
+  expect(input.endsWith('\n')).toBe(true)
+  const { secret } = JSON.parse(input) as { secret: string }
+  expect(secret).toMatch(HEX64)
+  expect(argv.some(a => a.includes(secret))).toBe(false)
+  expect(w.lastSet('bridge')?.value.secret).toBe(secret)
+})
+
+test('/orrery output is display-only and holds the URL with a pair fragment', async ($, on) => {
+  const w = world(on)
+  await $.session.start(START)
+  const out = await orrery($)
+  expect(out.isTextDisplayOnly).toBe(true)
+  expect(out.text).toContain('http://127.0.0.1:4100/#pair=c0de')
+  expect(out.text).toContain('If no tab opened, open this URL.')
+
+  const pair = w.fetches.find(f => f.url.endsWith('/pair-code'))
+  expect(pair?.method).toBe('POST')
+  expect(pair?.socketPath).toBe(w.bridgeSpawns()[0]!.argv[3])
+
+  const demo = await orrery($, 'demo')
+  expect(demo.text).toContain('http://127.0.0.1:4100/?demo=1#pair=c0de')
+})
+
+test('/orrery opens the page with open on Darwin and with xdg-open elsewhere', async ($, on) => {
+  const w = world(on)
+  await $.session.start(START)
+  await orrery($)
+  await w.clock.settle()
+  expect(w.spawns.find(s => s.argv[0] !== 'node')?.argv).toEqual(['open', 'http://127.0.0.1:4100/#pair=c0de'])
+})
+
+test('/orrery uses xdg-open on Linux', async ($, on) => {
+  const w = world(on, { sysname: 'Linux' })
+  await $.session.start(START)
+  await orrery($)
+  await w.clock.settle()
+  expect(w.spawns.find(s => s.argv[0] !== 'node')?.argv).toEqual(['xdg-open', 'http://127.0.0.1:4100/#pair=c0de'])
+})
+
+test('/orrery is terminal-only', async ($, on) => {
+  const w = world(on)
+  await $.session.start(START)
+  expect(w.commands).toEqual([expect.objectContaining({ name: 'orrery', isTerminalOnly: true })])
+})
+
+test('/orrery reports missing node', async ($, on) => {
+  const w = world(on, { node: 'missing' })
+  await $.session.start(START)
+  const out = await orrery($)
+  expect(out.text).toBe('Agent Orrery needs Node 22 or later on PATH.')
+  expect(w.bridgeSpawns()).toHaveLength(0)
+})
+
+test('/orrery reports a node below 22', async ($, on) => {
+  const w = world(on, { node: 'v20.18.0' })
+  await $.session.start(START)
+  const out = await orrery($)
+  expect(out.text).toBe('Agent Orrery needs Node 22 or later on PATH.')
+  expect(w.bridgeSpawns()).toHaveLength(0)
+})
+
+test('/orrery reports a bridge that does not get ready in 5 s', async ($, on) => {
+  const w = world(on, { bridges: ['silent'] })
+  await $.session.start(START)
+  const pending = orrery($)
+  await w.clock.settle()
+  await w.clock.advance(4_999)
+  expect(w.stopped).toEqual([])
+  await w.clock.advance(1)
+  const out = await pending
+  expect(out.text).toContain('did not start')
+  expect(out.text).not.toContain('#pair=')
+  await w.clock.settle()
+  expect(w.stopped).toEqual([0])
+
+  // The next /orrery tries again.
+  const again = await orrery($)
+  expect(w.bridgeSpawns()).toHaveLength(2)
+  expect(again.text).toContain('#pair=c0de')
+})
+
+test('/orrery reports a bridge that exits before it is ready', async ($, on) => {
+  const w = world(on, { bridges: ['exits'] })
+  await $.session.start(START)
+  const out = await orrery($)
+  expect(out.text).toContain('did not start')
+  expect(out.text).toContain('socket in use')
+  expect(out.text).not.toContain('#pair=')
+
+  // The next /orrery tries again.
+  const again = await orrery($)
+  expect(w.bridgeSpawns()).toHaveLength(2)
+  expect(again.text).toContain('#pair=c0de')
+})
+
+test('a failed snapshot POST stops the poll and the bridge', async ($, on) => {
+  const w = world(on, { snapshotStatus: 500 })
+  await $.session.start(START)
+  await orrery($)
+  await w.clock.settle()
+  expect(w.snapshots()).toHaveLength(1)
+  expect(w.stopped).toEqual([0])
+
+  w.agents.push(agent('a1'))
+  await w.clock.advance(6_000)
+  expect(w.snapshots()).toHaveLength(1)
+
+  // The next /orrery starts a new bridge.
+  await orrery($)
+  expect(w.bridgeSpawns()).toHaveLength(2)
+})
+
+test('overlapping /orrery calls start one bridge', async ($, on) => {
+  const w = world(on)
+  await $.session.start(START)
+  const [a, b] = await Promise.all([orrery($), orrery($)])
+  expect(w.bridgeSpawns()).toHaveLength(1)
+  expect(a.text).toContain('#pair=c0de')
+  expect(b.text).toContain('#pair=c0de')
+})
+
+test('socket name is per instance', async ($, on) => {
+  const w = world(on)
+  await $.session.start(START)
+  await orrery($)
+  const dir = `${DATA}/run`
+  expect(w.runs).toContainEqual(['mkdir', '-p', dir])
+  expect(w.runs).toContainEqual(['chmod', '700', dir])
+  const socket = w.bridgeSpawns()[0]!.argv[3]!
+  const id = w.lastSet('bridge')?.value.id as string
+  expect(id).toMatch(/^[0-9a-f]{8}$/)
+  expect(socket).toBe(`${dir}/${id}.sock`)
+  expect(w.lastSet('bridge')?.value.socket).toBe(socket)
+})
+
+test('a long data path puts the socket in a private temp folder', async ($, on) => {
+  const w = world(on, { data: '/home/someone/' + 'x'.repeat(100) })
+  await $.session.start(START)
+  await orrery($)
+  expect(w.runs).toContainEqual(['mktemp', '-d'])
+  const id = w.lastSet('bridge')?.value.id as string
+  expect(w.bridgeSpawns()[0]!.argv[3]).toBe(`/tmp/tmp.Ab12Cd/${id}.sock`)
+})
+
+test('posts snapshots over the socket only when content changed or after 5 s', async ($, on) => {
+  const w = world(on)
+  await $.session.start(START)
+  await orrery($)
+  const socket = w.bridgeSpawns()[0]!.argv[3]
+  // The first snapshot goes at once after the ready line.
+  expect(w.snapshots()).toHaveLength(1)
+  const first = w.snapshots()[0]!
+  expect(first.method).toBe('POST')
+  expect(first.socketPath).toBe(socket)
+  expect(first.body).toMatchObject({ v: 1, t: NOW, session: { startedAt: 900_000, costUsd: 0.5, depthLimit: 3 } })
+
+  // No change: no post for 4 s, then one at 5 s.
+  await w.clock.advance(4_000)
+  expect(w.snapshots()).toHaveLength(1)
+  await w.clock.advance(1_000)
+  expect(w.snapshots()).toHaveLength(2)
+
+  // A change goes at the next tick.
+  w.agents.push(agent('a1'))
+  await w.clock.advance(1_000)
+  expect(w.snapshots()).toHaveLength(3)
+  expect((w.snapshots()[2]!.body as { agents: Array<{ id: string }> }).agents.map(r => r.id)).toEqual(['main', 'a1'])
+  await w.clock.advance(1_000)
+  expect(w.snapshots()).toHaveLength(3)
+  expect(w.snapshots().every(s => s.socketPath === socket)).toBe(true)
+})
+
+test('restarts the bridge and the poll on reload with the saved port and secret', async ($, on) => {
+  const secret = 'ab'.repeat(32)
+  const socket = `${DATA}/run/0badc0de.sock`
+  const w = world(on, {
+    seed: { bridge: { shape: 'bridge-1', value: { wanted: true, id: '0badc0de', port: 4321, socket, secret } } },
+  })
+  await $.session.start(START)
+  await w.clock.settle()
+
+  const [spawn] = w.bridgeSpawns()
+  expect(w.bridgeSpawns()).toHaveLength(1)
+  expect(spawn!.argv).toContain('--port')
+  expect(spawn!.argv[spawn!.argv.indexOf('--port') + 1]).toBe('4321')
+  expect(spawn!.argv[3]).toBe(socket)
+  expect(JSON.parse(spawn!.input ?? '')).toEqual({ secret })
+
+  // The poll runs: the first snapshot at once, then a change at the next tick.
+  expect(w.snapshots()).toHaveLength(1)
+  w.agents.push(agent('a1'))
+  await w.clock.advance(1_000)
+  expect(w.snapshots()).toHaveLength(2)
+})
+
+test('a rotated ready line makes a new secret', async ($, on) => {
+  const secret = 'ab'.repeat(32)
+  const socket = `${DATA}/run/0badc0de.sock`
+  const w = world(on, {
+    bridges: ['rotated', 'ready'],
+    seed: { bridge: { shape: 'bridge-1', value: { wanted: true, id: '0badc0de', port: 4321, socket, secret } } },
+  })
+  await $.session.start({ ...START, isInteractive: false })
+  const out = await orrery($)
+
+  const [first, second] = w.bridgeSpawns()
+  expect(w.bridgeSpawns()).toHaveLength(2)
+  expect(JSON.parse(first!.input ?? '')).toEqual({ secret })
+  expect(w.stopped).toContain(0)
+  const fresh = (JSON.parse(second!.input ?? '') as { secret: string }).secret
+  expect(fresh).toMatch(HEX64)
+  expect(fresh).not.toBe(secret)
+  expect(second!.argv[second!.argv.indexOf('--port') + 1]).toBe('5555')
+  expect(w.lastSet('bridge')?.value).toMatchObject({ port: 5555, secret: fresh })
+  expect(out.text).toContain('http://127.0.0.1:5555/#pair=c0de')
+})
+
+test('does not start the bridge at session start when not wanted or not interactive', async ($, on) => {
+  const w = world(on, {
+    seed: { bridge: { shape: 'bridge-1', value: { wanted: true, id: '0badc0de', port: 4321, socket: null, secret: 'ab'.repeat(32) } } },
+  })
+  await $.session.start({ ...START, isInteractive: false })
+  await w.clock.advance(2_000)
+  expect(w.bridgeSpawns()).toHaveLength(0)
+})
+
+test('does not start the bridge at session start when it was never wanted', async ($, on) => {
+  const w = world(on)
+  await $.session.start(START)
+  await w.clock.advance(2_000)
+  expect(w.bridgeSpawns()).toHaveLength(0)
+  expect(w.snapshots()).toHaveLength(0)
+})
+
+const STEP = { turnId: 't1', index: 0, model: 'claude-opus-5-5', effort: 'high' as const, messageCount: 3 }
+const RESULT = { turnId: 't1', index: 0, answer: 'hi', toolUses: [], stopReason: 'end_turn' as const, usage: null }
+
+function stepBeneath(on: On) {
+  on('turn.step', async function* () {
+    yield { kind: 'text' as const, index: 0, text: 'h' }
+    yield { kind: 'text' as const, index: 0, text: 'i' }
+    return RESULT
+  })
+}
+
+async function runStep($: Engine, input: Record<string, unknown>) {
+  const stream = $.turn.step(input as never)
+  const chunks: unknown[] = []
+  for (;;) {
+    const r = await stream.next()
+    if (r.done) return { chunks, result: r.value }
+    chunks.push(r.value)
+  }
+}
+
+test('turn.step on the main loop stores model and effort and forwards every chunk and the result', async ($, on) => {
+  const w = world(on)
+  stepBeneath(on)
+  await $.session.start(START)
+  const { chunks, result } = await runStep($, STEP)
+  expect(chunks).toEqual([
+    { kind: 'text', index: 0, text: 'h' },
+    { kind: 'text', index: 0, text: 'i' },
+  ])
+  expect(result).toEqual(RESULT)
+  expect(w.lastSet('main')?.value).toEqual({ model: 'claude-opus-5-5', effort: 'high' })
+
+  // The same model and effort again: no new write.
+  const before = w.sets.length
+  await runStep($, STEP)
+  expect(w.sets.length).toBe(before)
+
+  // The snapshot uses the stored model, not the display string.
+  await orrery($)
+  const main = (w.snapshots()[0]!.body as { agents: Array<{ model: string; effort: unknown }> }).agents[0]
+  expect(main).toMatchObject({ model: 'claude-opus-5-5', effort: 'high' })
+})
+
+test('a subagent step changes nothing', async ($, on) => {
+  const w = world(on)
+  stepBeneath(on)
+  await $.session.start(START)
+  const { chunks, result } = await runStep($, { ...STEP, agentId: 'a1' })
+  expect(chunks).toHaveLength(2)
+  expect(result).toEqual(RESULT)
+  expect(w.sets.filter(s => s.key === 'main')).toEqual([])
+})
+
+test('clear waits for the publish in flight and sends an empty session', async ($, on) => {
+  const w = world(on)
+  await $.session.start(START)
+  await orrery($)
+  expect(w.snapshots()).toHaveLength(1)
+
+  let release = () => {}
+  w.hold.snapshot = new Promise<void>(r => (release = r))
+  w.agents.push(agent('a1'))
+  await w.clock.advance(1_000)
+  expect(w.snapshots()).toHaveLength(2)
+
+  const ended = $.session.end({ reason: 'clear', sessionId: 's1', resume: { sessionId: 's1' } } as never)
+  await w.clock.settle()
+  expect(w.snapshots()).toHaveLength(2)
+  w.hold.snapshot = null
+  release()
+  await ended
+
+  expect(w.snapshots()).toHaveLength(3)
+  expect(w.snapshots()[2]!.body).toEqual({ v: 1, t: NOW + 1_000, session: { startedAt: NOW + 1_000, costUsd: null, depthLimit: null }, agents: [] })
+  expect(w.lastSet('main')?.value).toEqual({ model: null, effort: null })
+
+  // The last snapshot was reset, so the next tick posts at once.
+  await w.clock.advance(1_000)
+  expect(w.snapshots()).toHaveLength(4)
+})
