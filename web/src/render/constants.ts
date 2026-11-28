@@ -41,6 +41,17 @@ export const R = {
   SUN_LIGHT: 3.0,
   AMBIENT: 0.06,
 
+  // Planets.
+  PLANET_BAKE_SIZE: 512, // cube face size of the baked surface
+  PLANET_SEGMENTS: [64, 48] as const,
+  CLOUD_SCALE: 1.02, // cloud sphere radius in planet radii
+  ATMO_SCALE: 1.06, // atmosphere rim radius in planet radii
+  PLANET_AMBIENT: 0.02, // light on the night side
+  MAX_OCCLUDERS: 4,
+  LIGHTNING_RATE: 2.5, // flash slots per second; the spec allows at most 3 flashes a second
+  LIGHTNING_CHANCE: 0.5, // part of the slots that flash
+  CYCLONE_TWIST: [0.8, 1.4] as const, // twist range of one cyclone
+
   // Placeholder bodies.
   GREY: 0x8a8f99,
 }

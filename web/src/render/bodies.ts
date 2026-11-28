@@ -1,4 +1,4 @@
-// Draw positions for all bodies, and grey placeholder spheres for every body but the sun.
+// Draw positions for all bodies, and grey placeholder spheres for the bodies that keep() picks.
 import * as THREE from 'three'
 import { C } from '../sim/constants'
 import { wobbleOffset, type Body, type Tree, type World } from '../sim/system'
@@ -30,7 +30,8 @@ export type BodiesView = {
   dispose(): void
 }
 
-export function createBodies(stage: ViewStage): BodiesView {
+/** keep picks the bodies that get a grey sphere. The sun never gets one. */
+export function createBodies(stage: ViewStage, keep: (b: Body) => boolean = () => true): BodiesView {
   const geo = new THREE.SphereGeometry(1, 48, 32)
   const mat = new THREE.MeshStandardMaterial({ color: R.GREY, roughness: 0.9, metalness: 0 })
   const views = new Map<string, BodyView>()
@@ -53,13 +54,13 @@ export function createBodies(stage: ViewStage): BodiesView {
     sync(w, pos) {
       for (const [id, v] of views) {
         const b = w.bodies.get(id)
-        if (!b || b.phase === 'gone') {
+        if (!b || b.phase === 'gone' || !keep(b)) {
           v.dispose()
           views.delete(id)
         }
       }
       for (const b of w.bodies.values()) {
-        if (isSunBody(b) || b.phase === 'gone') continue
+        if (isSunBody(b) || b.phase === 'gone' || !keep(b)) continue
         let v = views.get(b.id)
         if (!v) {
           v = make(b.id)

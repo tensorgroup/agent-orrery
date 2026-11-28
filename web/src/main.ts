@@ -7,6 +7,7 @@ import { createBodies, drawPositions, isSunBody } from './render/bodies'
 import { R } from './render/constants'
 import { adaptPixelRatio, startLoop, type PixelState } from './render/loop'
 import { pickBody } from './render/pick'
+import { createPlanets, isPlanetBody } from './render/planet'
 import { createStage, type Stage } from './render/scene'
 import { createSky } from './render/sky'
 import { createSun } from './render/sun'
@@ -162,7 +163,9 @@ if (stage) {
   st.scene.add(sky.object)
   const sun = createSun()
   st.scene.add(sun.object)
-  const bodies = createBodies(st)
+  // Planets get family surfaces. Moons stay grey for now.
+  const planets = createPlanets(st)
+  const bodies = createBodies(st, (b) => !isPlanetBody(b))
   let pos = new Map<string, Vector3>()
 
   renderControls(controlsEl, {
@@ -204,6 +207,7 @@ if (stage) {
     if (fixedClock) advanceClock(dt * 1000)
     pos = drawPositions(world, buildTree(world))
     bodies.sync(world, pos)
+    planets.sync(world, pos)
     let sunBody: Body | null = null
     for (const b of world.bodies.values()) if (isSunBody(b) && b.phase !== 'gone') sunBody = b
     if (sunBody) {
