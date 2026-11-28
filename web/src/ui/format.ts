@@ -30,7 +30,9 @@ export function fmtPct(tokens: number | null, window: number | null): string {
   return `${Math.round((tokens / window) * 100)}%`
 }
 
-const FAMILY = /^claude-(opus|sonnet|haiku|fable)-(\d+)(?:-(\d+))?(?:-\d{8})?$/
+// The family and version anywhere in the id, so a prefix (us.anthropic.) or a suffix
+// ([1m], -v1:0, a date) does not hide it. The minor version has 1 or 2 digits, so a date is not one.
+const FAMILY = /claude-(opus|sonnet|haiku|fable)-(\d{1,2})(?:-(\d{1,2})(?!\d))?(?!\d)/
 
 /** claude-sonnet-5-5 gives "Sonnet 5.5". Other ids stay as given, at most 16 characters. */
 export function modelLabel(id: string | null): string {
@@ -41,6 +43,12 @@ export function modelLabel(id: string | null): string {
     return `${name} ${m[2]}${m[3] ? `.${m[3]}` : ''}`
   }
   return id.slice(0, 16)
+}
+
+/** The tree text: the short name and the full id, or the full id when it has no known family. */
+export function modelText(id: string | null): string {
+  if (id === null) return '?'
+  return FAMILY.test(id) ? `${modelLabel(id)} (${id})` : id
 }
 
 export function fmtEffort(e: string | number | null): string {

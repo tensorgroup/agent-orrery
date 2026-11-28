@@ -28,6 +28,7 @@ export function renderKey(root: HTMLElement, depthLimit: number | null): void {
     el('li', 'The ring shows how full the context is. It starts at the top and runs clockwise.'),
     el('li', 'A thick, pulsing ring means 80% or more. A dashed ring means the window is not known.'),
     el('li', 'One to five ticks on the ring show the effort: low, medium, high, xhigh, max.'),
+    el('li', 'No ticks: the effort is not known.'),
     el('li', 'The trail behind a body grows with its run time.'),
     el('li', 'A dim body is waiting or idle.'),
   )

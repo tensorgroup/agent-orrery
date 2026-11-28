@@ -44,6 +44,20 @@ describe('renderTree', () => {
     expect(t).toContain('running')
   })
 
+  it('shows the full model id in the row', () => {
+    const root = mount()
+    renderTree(root, snap([row('main', null, { model: 'us.anthropic.claude-opus-5-5-v1:0' })]), null, () => {})
+    expect(root.querySelector('.model')!.textContent).toBe('Opus 5.5 (us.anthropic.claude-opus-5-5-v1:0)')
+  })
+
+  it('ages from the page clock when one is given', () => {
+    const root = mount()
+    renderTree(root, snap([row('main', null)]), null, () => {}, 185_000)
+    expect(root.querySelector('.age')!.textContent).toBe('3m')
+    renderTree(root, snap([row('main', null)]), null, () => {})
+    expect(root.querySelector('.age')!.textContent).toBe('1m')
+  })
+
   it('nests moons under planets', () => {
     const root = mount()
     renderTree(root, snap([row('main', null), row('p1', 'main'), row('m1', 'p1')]), null, () => {})

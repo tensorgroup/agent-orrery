@@ -18,6 +18,10 @@ import { loadStatic } from './static.mjs'
 
 const PORT_RETRY_MS = 100
 const PORT_RETRY_FOR_MS = 3000
+const SOCKET_RETRY_MS = 100
+const SOCKET_RETRY_FOR_MS = 3000
+/** A client that has more than this much unsent data is dropped. */
+const CLIENT_BUFFER_MAX = 1024 * 1024
 const KEEP_MS = 15_000
 const IDLE_MS = Number(process.env.ORRERY_IDLE_MS) || 30_000
 const PID_CHECK_MS = Number(process.env.ORRERY_PID_CHECK_MS) || 5_000
@@ -88,30 +92,42 @@ function checkSocketFolder(folder) {
   if ((st.mode & 0o777) !== 0o700) fail(`socket folder ${folder} must have mode 0700`)
 }
 
-/** Remove an old socket file only when no process listens on it. */
+/**
+ * Remove an old socket file only when no process listens on it. At a reload the old
+ * bridge can hold the socket for a moment, so probe a live socket again every 100 ms
+ * for 3 s, then stop.
+ */
 async function clearStaleSocket(path) {
-  let st
-  try {
-    st = lstatSync(path)
-  } catch (err) {
-    if (err.code === 'ENOENT') return
-    fail(`cannot read ${path} (${err.code})`)
-  }
-  if (!st.isSocket()) fail(`${path} exists and is not a socket`)
-  const result = await new Promise((resolve) => {
-    const probe = net.connect(path)
-    probe.once('connect', () => {
-      probe.destroy()
-      resolve('live')
+  const deadline = Date.now() + SOCKET_RETRY_FOR_MS
+  for (;;) {
+    let st
+    try {
+      st = lstatSync(path)
+    } catch (err) {
+      if (err.code === 'ENOENT') return
+      fail(`cannot read ${path} (${err.code})`)
+    }
+    if (!st.isSocket()) fail(`${path} exists and is not a socket`)
+    const result = await new Promise((resolve) => {
+      const probe = net.connect(path)
+      probe.once('connect', () => {
+        probe.destroy()
+        resolve('live')
+      })
+      probe.once('error', (err) => resolve(err.code))
     })
-    probe.once('error', (err) => resolve(err.code))
-  })
-  if (result === 'live') fail(`socket ${path} is in use by another bridge`)
-  if (result === 'ECONNREFUSED') {
-    unlinkSync(path)
+    if (result === 'live') {
+      if (Date.now() + SOCKET_RETRY_MS > deadline) fail(`socket ${path} is in use by another bridge`)
+      await new Promise((r) => setTimeout(r, SOCKET_RETRY_MS))
+      continue
+    }
+    if (result === 'ECONNREFUSED') {
+      unlinkSync(path)
+      return
+    }
+    if (result !== 'ENOENT') fail(`cannot probe ${path} (${result})`)
     return
   }
-  if (result !== 'ENOENT') fail(`cannot probe ${path} (${result})`)
 }
 
 function listenTcp(server, port) {
@@ -216,8 +232,16 @@ async function main() {
     idleTimer = setTimeout(() => shutdown(), IDLE_MS)
   }
 
+  /** Write to every SSE client. Drop a client that is closed, or that does not read (over 1 MB unsent). */
   function broadcast(text) {
-    for (const res of clients) res.write(text)
+    for (const res of clients) {
+      if (res.destroyed || res.writableEnded || res.writableLength > CLIENT_BUFFER_MAX) {
+        clients.delete(res)
+        if (!res.destroyed) res.destroy()
+        continue
+      }
+      res.write(text)
+    }
   }
 
   async function onSocketRequest(req, res) {
@@ -283,6 +307,7 @@ async function main() {
       if (lastSnapshot !== null) res.write(`event: snapshot\ndata: ${lastSnapshot}\n\n`)
       clients.add(res)
       res.on('close', () => clients.delete(res))
+      res.on('error', () => clients.delete(res))
       return
     }
     if (path === '/favicon.ico') return send(res, 204)

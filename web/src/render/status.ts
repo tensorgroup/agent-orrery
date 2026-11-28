@@ -2,6 +2,7 @@
 import * as THREE from 'three'
 import type { Status } from '../../../contract/snapshot'
 import { C } from '../sim/constants'
+import { displayRadius } from '../sim/mass'
 import type { Body, World } from '../sim/system'
 
 export type StatusLook = { dim: number; cloudSpeed: number }
@@ -29,15 +30,59 @@ export function labelOpacity(b: Pick<Body, 'phase' | 'phaseT'>): number {
   return 1 - Math.min(1, Math.max(0, b.phaseT / len))
 }
 
+/**
+ * The strength of the soft glow around a forming body, 0 to 1. It starts at 1 and fades out
+ * over the forming time. A row that is still forming keeps a soft glow until it runs.
+ */
+export function formingGlow(b: { phase: Body['phase']; phaseT: number; row: Pick<Body['row'], 'status'> }): number {
+  if (b.phase !== 'forming') return 0
+  const u = Math.min(1, Math.max(0, b.phaseT / C.FORM_S))
+  const fade = 1 - u * u * (3 - 2 * u)
+  return b.row.status === 'forming' ? Math.max(fade, FORMING_HOLD) : fade
+}
+
+const FORMING_HOLD = 0.45
+/** The glow color. Normal blending with a color under 1 keeps the pixel under the bloom threshold. */
+const GLOW_COLOR: [number, number, number] = [0.95, 0.9, 0.78]
+const GLOW_OPACITY = 0.7
+/** The glow sprite size, in body radii. A body that has almost no radius yet uses part of its target radius. */
+const GLOW_SCALE = 4.5
+const GLOW_MIN_R = 0.35
+/** The smallest glow size on screen, in CSS pixels, so a small new body still shows its glow. */
+const GLOW_MIN_PX = 40
+
+/** A small radial falloff texture for the glow: 1 at the center, 0 at the edge. */
+function glowTexture(): THREE.DataTexture {
+  const n = 64
+  const data = new Uint8Array(n * n * 4)
+  for (let y = 0; y < n; y++)
+    for (let x = 0; x < n; x++) {
+      const dx = (x + 0.5) / n - 0.5
+      const dy = (y + 0.5) / n - 0.5
+      const r = Math.min(1, Math.hypot(dx, dy) * 2)
+      const a = (1 - r) * (1 - r)
+      const i = (y * n + x) * 4
+      data[i] = data[i + 1] = data[i + 2] = 255
+      data[i + 3] = Math.round(a * 255)
+    }
+  const tex = new THREE.DataTexture(data, n, n, THREE.RGBAFormat)
+  tex.needsUpdate = true
+  return tex
+}
+
 export const MAX_BURSTS_PER_S = 3
 
-/** A gate that lets at most 3 bursts through in any one second. Times are in ms. */
-export function createBurstGate(max = MAX_BURSTS_PER_S): { allow(tMs: number): boolean } {
+/**
+ * A gate that lets at most 3 flashes through in any one second. Times are in ms.
+ * `reserve` keeps that many slots free: lightning asks with reserve 1, so a done or
+ * failed burst always has one slot in the window.
+ */
+export function createBurstGate(max = MAX_BURSTS_PER_S): { allow(tMs: number, reserve?: number): boolean } {
   const times: number[] = []
   return {
-    allow(tMs) {
+    allow(tMs, reserve = 0) {
       while (times.length > 0 && tMs - times[0]! >= 1000) times.shift()
-      if (times.length >= max) return false
+      if (times.length >= max - reserve) return false
       times.push(tMs)
       return true
     },
@@ -59,22 +104,79 @@ type Live = { mesh: THREE.Mesh; mat: THREE.MeshBasicMaterial; kind: BurstKind; t
 export type StatusFx = {
   /** Start a burst at p. Returns false when the rate gate or reduced motion stops it. */
   burst(kind: BurstKind, p: THREE.Vector3, r: number, tMs: number): boolean
-  /** Watch the world for ends, and move the live bursts. */
-  sync(w: World, pos: ReadonlyMap<string, THREE.Vector3>, tMs: number): void
+  /**
+   * Watch the world for ends, move the live bursts, and draw the glow of forming bodies.
+   * pxPerUnit gives CSS pixels for one world unit at a point; with it, a glow has a minimum size on screen.
+   */
+  sync(w: World, pos: ReadonlyMap<string, THREE.Vector3>, tMs: number, pxPerUnit?: (p: THREE.Vector3) => number): void
   dispose(): void
 }
 
 /** What planets and the status effects share: the reduced-motion switch and one scene-wide flash gate. */
-export type FlashPolicy = { flashes: boolean; gate: { allow(tMs: number): boolean } }
+export type FlashPolicy = { flashes: boolean; gate: { allow(tMs: number, reserve?: number): boolean } }
 
 export function createStatusFx(scene: THREE.Scene, policy: FlashPolicy): StatusFx {
   const { flashes, gate } = policy
   const geo = new THREE.SphereGeometry(1, 24, 16)
   const live: Live[] = []
   const last = new Map<string, Body['phase']>()
+  let glowTex: THREE.DataTexture | null = null
+  const glows = new Map<string, { sprite: THREE.Sprite; mat: THREE.SpriteMaterial; k: number; tMs: number }>()
+  const dropGlow = (id: string): void => {
+    const g = glows.get(id)
+    if (!g) return
+    g.sprite.removeFromParent()
+    g.mat.dispose()
+    glows.delete(id)
+  }
+
+  /** The soft glow of forming bodies. It eases, so a change of phase never jumps. The sun has its own corona. */
+  const syncGlows = (
+    w: World,
+    pos: ReadonlyMap<string, THREE.Vector3>,
+    tMs: number,
+    pxPerUnit?: (p: THREE.Vector3) => number,
+  ): void => {
+    for (const id of [...glows.keys()]) if (!w.bodies.has(id)) dropGlow(id)
+    for (const b of w.bodies.values()) {
+      const p = pos.get(b.id)
+      const target = b.row.parentId === null || !p ? 0 : formingGlow(b)
+      let g = glows.get(b.id)
+      if (!g) {
+        if (target <= 0 || !p) continue
+        glowTex ??= glowTexture()
+        const mat = new THREE.SpriteMaterial({
+          map: glowTex,
+          color: new THREE.Color().setRGB(...GLOW_COLOR, THREE.LinearSRGBColorSpace),
+          transparent: true,
+          depthWrite: false,
+          blending: THREE.NormalBlending,
+          toneMapped: false,
+        })
+        const sprite = new THREE.Sprite(mat)
+        sprite.renderOrder = 11
+        scene.add(sprite)
+        g = { sprite, mat, k: target, tMs }
+        glows.set(b.id, g)
+      }
+      const dt = Math.min(Math.max(tMs - g.tMs, 0), 250) / 1000
+      g.tMs = tMs
+      g.k += (target - g.k) * (1 - Math.exp(-6 * dt))
+      if (target <= 0 && g.k < 0.01) {
+        dropGlow(b.id)
+        continue
+      }
+      if (p) g.sprite.position.copy(p)
+      const r = Math.max(b.r.x, GLOW_MIN_R * displayRadius(b.row.tokens, b.level))
+      const k = p && pxPerUnit ? pxPerUnit(p) : 0
+      g.sprite.scale.setScalar(Math.max(GLOW_SCALE * r, k > 0 && Number.isFinite(k) ? GLOW_MIN_PX / k : 0))
+      g.mat.opacity = GLOW_OPACITY * g.k
+    }
+  }
 
   const burst = (kind: BurstKind, p: THREE.Vector3, r: number, tMs: number): boolean => {
-    if (!flashes || !(r > 0) || !gate.allow(tMs)) return false
+    // The grey stopped fade stays below the bloom threshold, so it does not use the flash gate.
+    if (!flashes || !(r > 0) || (kind !== 'stopped' && !gate.allow(tMs))) return false
     const spec = KINDS[kind]
     const mat = new THREE.MeshBasicMaterial({
       color: new THREE.Color().setRGB(...spec.color, THREE.LinearSRGBColorSpace),
@@ -93,7 +195,8 @@ export function createStatusFx(scene: THREE.Scene, policy: FlashPolicy): StatusF
 
   return {
     burst,
-    sync(w, pos, tMs) {
+    sync(w, pos, tMs, pxPerUnit) {
+      syncGlows(w, pos, tMs, pxPerUnit)
       for (const b of w.bodies.values()) {
         const before = last.get(b.id)
         last.set(b.id, b.phase)
@@ -102,9 +205,10 @@ export function createStatusFx(scene: THREE.Scene, policy: FlashPolicy): StatusF
           const p = (b.parentId && pos.get(b.parentId)) || pos.get(b.id)
           const parent = b.parentId ? w.bodies.get(b.parentId) : undefined
           if (p) burst('done', p, Math.max(0.5 * (parent?.r.x ?? 0), 0.5 * b.r.x), tMs)
-        } else if (b.phase === 'fade') {
+        } else if (b.phase === 'fade' && (b.row.status === 'failed' || b.row.status === 'stopped')) {
+          // A fade with a row that did not end (a missing sun row, for example) gets no burst.
           const p = pos.get(b.id)
-          if (p) burst(b.row.status === 'stopped' ? 'stopped' : 'failed', p, Math.max(b.r.x, 1e-3), tMs)
+          if (p) burst(b.row.status, p, Math.max(b.r.x, 1e-3), tMs)
         }
       }
       for (const id of last.keys()) if (!w.bodies.has(id)) last.delete(id)
@@ -128,6 +232,8 @@ export function createStatusFx(scene: THREE.Scene, policy: FlashPolicy): StatusF
         f.mat.dispose()
       }
       live.length = 0
+      for (const id of [...glows.keys()]) dropGlow(id)
+      glowTex?.dispose()
       geo.dispose()
     },
   }

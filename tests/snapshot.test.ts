@@ -175,3 +175,38 @@ test('an unknown engine status maps to idle', () => {
   expect(mapStatus(a, [a])).toBe('idle')
   expect(build([a]).snapshot.agents[1]?.status).toBe('idle')
 })
+
+test('drops a listed ended row 10 s after endedAt and keeps its endedAt while it is listed', () => {
+  const t1 = build([agent('a', { status: 'completed' })], emptyTracker(), 5000)
+  const t2 = build([agent('a', { status: 'completed' })], t1.tracker, 14999)
+  expect(t2.snapshot.agents.map(r => r.id)).toEqual(['main', 'a'])
+  const t3 = build([agent('a', { status: 'completed' })], t2.tracker, 15000)
+  expect(t3.snapshot.agents.map(r => r.id)).toEqual(['main'])
+  expect(t3.tracker.endedAt).toEqual({ a: 5000 })
+  // Still listed later: still dropped, and endedAt does not move.
+  const t4 = build([agent('a', { status: 'completed' })], t3.tracker, 30000)
+  expect(t4.snapshot.agents.map(r => r.id)).toEqual(['main'])
+  expect(t4.tracker.endedAt).toEqual({ a: 5000 })
+  // The agent runs again: it comes back, and endedAt is cleared.
+  const t5 = build([agent('a', { status: 'running' })], t4.tracker, 31000)
+  expect(t5.snapshot.agents[1]).toMatchObject({ id: 'a', status: 'running', endedAt: null })
+  expect(t5.tracker.endedAt).toEqual({})
+  // It ends again: a new endedAt.
+  const t6 = build([agent('a', { status: 'failed' })], t5.tracker, 32000)
+  expect(t6.snapshot.agents[1]).toMatchObject({ id: 'a', status: 'failed', endedAt: 32000 })
+})
+
+test('a child of a dropped listed ended row attaches to its nearest shown ancestor', () => {
+  const t1 = build([agent('p', { status: 'completed' }), agent('c', { parentId: 'p' })], emptyTracker(), 5000)
+  const t2 = build([agent('p', { status: 'completed' }), agent('c', { parentId: 'p' })], t1.tracker, 15000)
+  expect(t2.snapshot.agents.map(r => r.id)).toEqual(['main', 'c'])
+  expect(t2.snapshot.agents[1]?.parentId).toBe('main')
+})
+
+test('waiting with a running grandchild re-attached through parentOf is waiting-children', () => {
+  const t1 = build([agent('a', { status: 'waiting' }), agent('x', { parentId: 'a', status: 'waiting' }), agent('c', { parentId: 'x' })], emptyTracker(), 5000)
+  // x leaves the list. c re-attaches to a, and a is waiting for it.
+  const t2 = build([agent('a', { status: 'waiting' }), agent('c', { parentId: 'x' })], t1.tracker, 6000)
+  expect(t2.snapshot.agents.find(r => r.id === 'c')?.parentId).toBe('a')
+  expect(t2.snapshot.agents.find(r => r.id === 'a')?.status).toBe('waiting-children')
+})

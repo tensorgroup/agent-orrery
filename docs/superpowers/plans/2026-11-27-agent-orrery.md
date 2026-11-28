@@ -6,7 +6,7 @@
 
 **Architecture:** The repository root is the plugin. The plugin module maps engine data to a versioned Snapshot and POSTs it over a per-instance Unix socket to a dependency-free Node bridge. The bridge serves the built page on `127.0.0.1` and streams snapshots with Server-Sent Events after a one-time pairing. The page runs a pure TypeScript Kepler simulation and draws it with three.js and procedural shaders.
 
-**Tech Stack:** TypeScript 5, Node 22 (bridge, `node:test`), Vite 6, three.js (exact pin, `three/addons`), vitest + jsdom (page tests), the `claude-code/testing` harness (plugin tests), Playwright (smoke and frame-time scripts).
+**Tech Stack:** TypeScript 7 (`7.0.2`), Node 22 (bridge, `node:test`), Vite 8 (`8.4.0`), three.js (exact pin, `three/addons`), vitest + jsdom (page tests), the `claude-code/testing` harness (plugin tests), Playwright (smoke and frame-time scripts).
 
 **Spec:** `docs/superpowers/specs/2026-11-27-agent-orrery-design.md` (revision 3). Read it before each task. This plan names files, interfaces, values and tests. The spec gives the reasons.
 
@@ -239,7 +239,7 @@ Proves the riskiest API path on the real host before anything is built on fakes.
 
 **Interfaces:**
 - `scene.ts`: `createStage(canvas): Stage` with `renderer` (ACES, sRGB), `scene`, `camera` (fov 45, far plane from the fitted radius × 4), `controls` (`OrbitControls`), `composer` (render target `HalfFloatType`, `samples: 4`; `RenderPass` → `UnrealBloomPass` (threshold 1.2, strength 1.1, radius 0.4) → `OutputPass`), `css2d`, `resize()` (calls `composer.setSize`, then `bloom.setSize(w/2, h/2)`), `fitTo(radius)` (until the user moves the controls), `follow(id: string | null)` (keeps the target on that body's `world` each frame; `null` returns to fit), `dispose()`.
-- `loop.ts`: `startLoop(step: (dt: number) => void, raf = (cb) => requestAnimationFrame(cb), now = () => performance.now()): () => void` (dt seconds, clamped to `DT_MAX`); `adaptPixelRatio(state: { ratio: number; frames: number[]; stableSince: number }, frameMs: number, nowMs: number, max: number): typeof state` (median of the last 60 frames over 18 ms → ratio −0.25, min 1; under 14 ms for 5 s → +0.25, max `max`; after a raise that slows frames, go back).
+- `loop.ts`: `startLoop(step: (dt: number) => void, raf = (cb) => requestAnimationFrame(cb), now = () => performance.now()): () => void` (dt seconds, clamped to `DT_MAX`); `adaptPixelRatio(state: { ratio: number; frames: number[]; stableSince: number }, frameMs: number, nowMs: number, max: number): typeof state` (median of the last 60 frames over 20 ms → ratio −0.25, min 1; under 17.2 ms for 5 s → +0.25, max `max`; after a raise that slows frames, go back).
 - `pick.ts`: `pickBody(stage, world, x: number, y: number): string | null` (raycast against body spheres, nearest hit).
 - `sky.ts`: `createSky(renderer): { object: THREE.Object3D; dispose(): void }` — 6000 seeded star points; nebula baked once into a cube render target.
 - `sun.ts`: `createSun(): SunView` with `update(row, radius, t)`, `dispose()`; granulation and limb darkening; emissive output above 1 (HDR) so it alone passes the bloom threshold; corona sprite; a white `PointLight` (decay 0).

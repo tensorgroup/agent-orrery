@@ -413,6 +413,29 @@ describe('system', () => {
     expect(massMoment(w)).toBeLessThan(1e-9)
   })
 
+  it('the sun comes back after one empty snapshot', () => {
+    const w = worldOf(sixMix(), 5)
+    applySnapshot(w, emptySession(1))
+    expect(body(w, 'main').phase).toBe('fade')
+    settle(w, 1.2)
+    applySnapshot(w, sixMix())
+    settle(w, 5)
+    const sun = body(w, 'main')
+    expect(['forming', 'orbit']).toContain(sun.phase)
+    expect(sun.r.x).toBeGreaterThan(0)
+  })
+
+  it('a gone sun comes back when its row is present again', () => {
+    const w = worldOf(sixMix(), 5)
+    applySnapshot(w, emptySession(1))
+    settle(w, C.FADE_S + 1)
+    expect(body(w, 'main').phase).toBe('gone')
+    applySnapshot(w, sixMix())
+    settle(w, 5)
+    expect(['forming', 'orbit']).toContain(body(w, 'main').phase)
+    expect(body(w, 'main').r.x).toBeGreaterThan(0)
+  })
+
   it('dt is clamped', () => {
     const w1 = worldOf(sixMix(), 5)
     const w2 = structuredClone(w1)

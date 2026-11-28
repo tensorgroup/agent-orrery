@@ -84,9 +84,13 @@ The bridge is a small Node program with no dependencies. The plugin starts it on
 - The page URL has a one-time pairing code in the fragment (`#pair=...`). The fragment never
   goes to a server. The code works once and for 60 seconds. The page then removes the
   fragment and keeps a read ticket in `sessionStorage`.
+- The pairing code never goes on a command line. `/orrery` writes a small redirect file
+  (mode 0600) in the private socket folder and opens that file. The plugin deletes the file
+  after 30 seconds, and when the bridge stops. `/orrery demo` makes no pairing code.
 - The bridge checks the `Host` header of each request. It refuses a foreign `Origin`. It sends
   no CORS headers.
-- The bridge sends a strict Content Security Policy (`default-src 'self'`).
+- The bridge sends a strict Content Security Policy (`default-src 'self'`,
+  `frame-ancestors 'none'`).
 - The page writes agent names and labels with `textContent` only.
 - The bridge exits when no snapshot arrives for 30 seconds, or when Claude Code exits.
 

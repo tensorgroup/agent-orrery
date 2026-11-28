@@ -91,4 +91,111 @@ describe('createLabels', () => {
     labels.sync(w, pos(w), 0, opts)
     expect(labels.element('p')).toBeUndefined()
   })
+
+  describe('measure', () => {
+    const opts = { selected: null, hovered: null, zoomNear: false, size: { w: 800, h: 600 }, pxPerUnit: () => 1 }
+    /** Count size reads, and give connected nodes a real size. */
+    const spySize = (onRead: (el: HTMLElement) => void = () => {}) => {
+      const reads: HTMLElement[] = []
+      const proto = HTMLElement.prototype as unknown as Record<string, unknown>
+      const old = {
+        w: Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'offsetWidth'),
+        h: Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'offsetHeight'),
+      }
+      Object.defineProperty(proto, 'offsetWidth', {
+        configurable: true,
+        get(this: HTMLElement) {
+          reads.push(this)
+          onRead(this)
+          return this.isConnected && this.style.display !== 'none' ? 120 : 0
+        },
+      })
+      Object.defineProperty(proto, 'offsetHeight', {
+        configurable: true,
+        get(this: HTMLElement) {
+          return this.isConnected && this.style.display !== 'none' ? 30 : 0
+        },
+      })
+      const restore = () => {
+        if (old.w) Object.defineProperty(proto, 'offsetWidth', old.w)
+        else delete proto.offsetWidth
+        if (old.h) Object.defineProperty(proto, 'offsetHeight', old.h)
+        else delete proto.offsetHeight
+      }
+      return { reads, restore }
+    }
+
+    it('does not measure a label that is not in the page or is hidden, and keeps its estimate', () => {
+      const spy = spySize()
+      try {
+        const w = worldWith([{ id: 'main', parentId: null }, { id: 'p' }])
+        const { scene, camera } = make()
+        const labels = createLabels({ scene, camera })
+        for (let i = 0; i < 3; i++) labels.sync(w, pos(w), 0, opts)
+        expect(spy.reads).toHaveLength(0)
+        const el = labels.element('p')!
+        document.body.append(el)
+        el.style.display = 'none'
+        for (let i = 0; i < 3; i++) labels.sync(w, pos(w), 0, opts)
+        expect(spy.reads.filter((r) => r === el)).toHaveLength(0)
+        // Shown again: it is measured one time.
+        el.style.display = ''
+        labels.sync(w, pos(w), 0, opts)
+        labels.sync(w, pos(w), 0, opts)
+        expect(spy.reads.filter((r) => r === el)).toHaveLength(1)
+        el.remove()
+      } finally {
+        spy.restore()
+      }
+    })
+
+    it('writes the text of every label before it reads any size', () => {
+      const seen: string[] = []
+      let labels: ReturnType<typeof createLabels> | null = null
+      let isWatching = false
+      const spy = spySize(() => {
+        if (isWatching) for (const id of ['p', 'q']) seen.push(labels!.element(id)?.textContent ?? '')
+      })
+      try {
+        const w = worldWith([{ id: 'main', parentId: null }, { id: 'p' }, { id: 'q' }])
+        const { scene, camera } = make()
+        labels = createLabels({ scene, camera })
+        labels.sync(w, pos(w), 0, opts)
+        for (const id of ['p', 'q']) document.body.append(labels.element(id)!)
+        isWatching = true
+        labels.sync(w, pos(w), 60_000, opts)
+        expect(seen.length).toBeGreaterThan(0)
+        for (const t of seen) expect(t).toContain('1m')
+        for (const id of ['p', 'q']) labels.element(id)!.remove()
+      } finally {
+        spy.restore()
+      }
+    })
+
+    it('makes no DOM write after the first size read in a frame', () => {
+      let labels: ReturnType<typeof createLabels> | null = null
+      let atRead: Array<[string, string]> | null = null
+      const state = (): Array<[string, string]> =>
+        ['p', 'q'].map((id) => [labels!.element(id)!.className, labels!.element(id)!.style.marginLeft])
+      const spy = spySize(() => {
+        if (atRead === null && labels !== null && labels.element('q')) atRead = state()
+      })
+      try {
+        const w = worldWith([{ id: 'main', parentId: null }, { id: 'p' }, { id: 'q' }])
+        const { scene, camera } = make()
+        labels = createLabels({ scene, camera })
+        labels.sync(w, pos(w), 0, opts)
+        for (const id of ['p', 'q']) document.body.append(labels.element(id)!)
+        atRead = null
+        // The text changes (age), so the labels are measured, and p becomes the focus.
+        labels.sync(w, pos(w), 60_000, { ...opts, selected: 'p' })
+        expect(atRead).not.toBeNull()
+        expect(state()).toEqual(atRead)
+        expect(labels.element('p')!.classList.contains('focus')).toBe(true)
+        for (const id of ['p', 'q']) labels.element(id)!.remove()
+      } finally {
+        spy.restore()
+      }
+    })
+  })
 })

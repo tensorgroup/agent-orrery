@@ -102,13 +102,21 @@ describe('adaptPixelRatio', () => {
     const s0: PixelState = { ratio: 1, frames: [], stableSince: 0 }
     const [raised, now] = feed(s0, 510, 10, 0, 2)
     expect(raised.ratio).toBe(1.25)
-    const [back] = feed(raised, 60, 20, now, 2)
+    const [back] = feed(raised, 60, 22, now, 2)
     expect(back.ratio).toBe(1)
   })
 
-  it('keeps the ratio for frames between 14 and 18 ms', () => {
+  it('raises at 60 Hz: vsync frames of 16.7 ms count as fast', () => {
+    const s0: PixelState = { ratio: 1, frames: [], stableSince: 0 }
+    const [s] = feed(s0, 320, 16.7, 0, 2)
+    expect(s.ratio).toBe(1.25)
+  })
+
+  it('keeps the ratio for frames between 17.2 and 20 ms', () => {
     const s0: PixelState = { ratio: 1.5, frames: [], stableSince: 0 }
-    const [s] = feed(s0, 2000, 16, 0, 2)
-    expect(s.ratio).toBe(1.5)
+    for (const ms of [17.5, 18.5, 19.9]) {
+      const [s] = feed(s0, 2000, ms, 0, 2)
+      expect(s.ratio).toBe(1.5)
+    }
   })
 })

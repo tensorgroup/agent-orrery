@@ -144,6 +144,7 @@ function makeKit(renderer: THREE.WebGLRenderer, scene: THREE.Scene): Kit {
       uCyc: { value: Array.from({ length: 4 }, () => new THREE.Vector4()) },
       uBolt: { value: new THREE.Vector4() },
       uAmbient: { value: R.PLANET_AMBIENT },
+      uDim: { value: 1 },
     },
     ...shell,
   })
@@ -155,6 +156,7 @@ function makeKit(renderer: THREE.WebGLRenderer, scene: THREE.Scene): Kit {
       uTime: { value: 0 },
       uRim: { value: new THREE.Color() },
       uAurora: { value: 0 },
+      uDim: { value: 1 },
     },
     ...shell,
   })
@@ -311,13 +313,15 @@ export function createPlanet(stage: PlanetStage, body: Body, policy: FlashPolicy
         speed += (look.cloudSpeed - speed) * ease
       }
       cloudT += dt * speed
-      lit.uniforms.uDim!.value = 1 - dim
+      // Waiting and idle dim the surface, the clouds and the rim together.
+      lit.uniforms.uDim!.value = cu.uDim!.value = atmo.uniforms.uDim!.value = 1 - dim
       cu.uTime!.value = cloudT
       cu.uOct!.value = octavesFor(pixelRadius)
       cu.uCoverage!.value = w.coverage
       cu.uFlow!.value = w.flowSpeed
       cu.uCyclones!.value = w.cyclones
-      atmo.uniforms.uTime!.value = t
+      // The auroras and the lightning run on the cloud clock, so they slow down with the clouds.
+      atmo.uniforms.uTime!.value = cloudT
       atmo.uniforms.uAurora!.value = w.aurora ? 1 : 0
       lit.uniforms.uTime!.value = t
 
@@ -325,15 +329,15 @@ export function createPlanet(stage: PlanetStage, body: Body, policy: FlashPolicy
       // A flash falls on the night side. No flashes with reduced motion.
       bolt.w = 0
       // The scene-wide gate also counts the done and failed bursts, so the total stays at 3 a second.
-      // The gate is asked once for each slot.
+      // The gate is asked once for each slot. Lightning keeps one slot free for those bursts.
       if (w.lightning && policy.flashes) {
-        const slot = Math.floor(t * R.LIGHTNING_RATE)
+        const slot = Math.floor(cloudT * R.LIGHTNING_RATE)
         if (slot !== boltSlot) {
           boltSlot = slot
-          boltOn = hash01(b.id, `bolt${slot}`) < R.LIGHTNING_CHANCE && policy.gate.allow(performance.now())
+          boltOn = hash01(b.id, `bolt${slot}`) < R.LIGHTNING_CHANCE && policy.gate.allow(performance.now(), 1)
         }
         if (boltOn) {
-          const f = 1 - (t * R.LIGHTNING_RATE - slot)
+          const f = 1 - (cloudT * R.LIGHTNING_RATE - slot)
           object.updateMatrixWorld(true)
           const sun = kit.sun.value
           // The direction away from the sun, in the cloud frame.
@@ -388,10 +392,14 @@ export function drawnOccluders(w: World, id: string, pos: ReadonlyMap<string, TH
   return occ
 }
 
-/** The radius on screen, in pixels, of a sphere at p with radius r. */
+/**
+ * The radius on screen, in CSS pixels, of a sphere at p with radius r. The detail thresholds
+ * are in CSS pixels, so take the drawing-buffer height over the pixel ratio.
+ */
 export function pixelRadius(stage: PlanetStage, p: THREE.Vector3, r: number): number {
   const cam = stage.camera
-  const halfH = stage.renderer.domElement.height / 2
+  const ratio = stage.renderer.getPixelRatio()
+  const halfH = stage.renderer.domElement.height / (ratio > 0 ? ratio : 1) / 2
   const tanHalf = Math.tan(THREE.MathUtils.degToRad(cam.fov / 2))
   const dist = Math.max(cam.position.distanceTo(p), 1e-6)
   return (r / (dist * tanHalf)) * halfH

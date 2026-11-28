@@ -20,9 +20,13 @@ const READY_MS = 5_000
 const POLL_MS = 1_000
 const RESEND_MS = 5_000
 const STOP_MS = 3_000
+const POST_MS = 3_000
+const REDIRECT_MS = 30_000
 const SOCKET_MAX = 100
 const TAIL_MAX = 2_000
 const NODE_MIN = 22
+/** A pair code is base64url text. Anything else does not go into the redirect file. */
+const CODE_RE = /^[A-Za-z0-9_-]{8,128}$/
 const NODE_TEXT = `Agent Orrery needs Node ${NODE_MIN} or later on PATH.`
 
 type Up = { port: number; socket: string }
@@ -39,6 +43,15 @@ const S = {
   last: null as Snapshot | null,
   lastPostAt: 0,
   publishing: null as Promise<void> | null,
+  /** The redirect file that holds the pairing URL, and the timer that deletes it. */
+  redirect: null as { path: string; timer: Timer } | null,
+}
+
+/** The bridge answered, but not with 2xx. The bridge is still up. */
+class BridgeAnswer extends Error {
+  constructor(readonly status: number) {
+    super(`the bridge answered ${status}`)
+  }
 }
 
 function hex(bytes: number): string {
@@ -65,14 +78,28 @@ async function run($: EngineInterface, argv: string[]): Promise<string> {
   return stdout
 }
 
-/** Make the private socket folder. Use a private temp folder when the path is too long. */
-async function socketFor($: EngineInterface, data: string | undefined, id: string): Promise<string> {
+const folderOf = (path: string): string => path.slice(0, path.lastIndexOf('/'))
+
+/**
+ * Make the private socket folder. Use a private temp folder when the path is too long.
+ * A temp folder from an earlier start is used again while it is there, so starts do not leave folders.
+ */
+async function socketFor($: EngineInterface, data: string | undefined, id: string, saved: string | null): Promise<string> {
   if (!data) throw new Error('the plugin data folder is not known')
   const dir = `${data}/run`
   await run($, ['mkdir', '-p', dir])
   await run($, ['chmod', '700', dir])
   const path = `${dir}/${id}.sock`
   if (new TextEncoder().encode(path).length <= SOCKET_MAX) return path
+  if (saved !== null && folderOf(saved) !== dir) {
+    const old = folderOf(saved)
+    // Use it again only when it is a real folder (not a link) that this user owns.
+    const check = await $.process.run(['sh', '-c', 'test -d "$1" && test ! -h "$1" && test -O "$1"', '_', old]).catch(() => null)
+    if (check?.exitCode === 0) {
+      await run($, ['chmod', '700', old])
+      return `${old}/${id}.sock`
+    }
+  }
   // mktemp -d makes the folder with mode 0700.
   const tmp = (await run($, ['mktemp', '-d'])).trim()
   return `${tmp}/${id}.sock`
@@ -88,10 +115,46 @@ function parseReady(line: string): Ready | null {
   }
 }
 
+/** Delete the redirect file, if there is one. A failure is ignored: the code in it stops working after 60 s. */
+async function removeRedirect($: EngineInterface): Promise<void> {
+  const redirect = S.redirect
+  S.redirect = null
+  if (redirect === null) return
+  redirect.timer.cancel()
+  try {
+    await $.process.run(['rm', '-f', redirect.path])
+  } catch {
+    // The file stays. Only this user can read it.
+  }
+}
+
+/**
+ * Write a small HTML file that sends the browser to the URL with the pairing code.
+ * The opener then gets only the file path: other local users can read process arguments.
+ * The file is in the bridge's private folder, has mode 0600, and is deleted after 30 s.
+ */
+async function writeRedirect($: EngineInterface, socket: string, url: string): Promise<string | null> {
+  await removeRedirect($)
+  const path = socket.replace(/\.sock$/, '') + '.html'
+  const html = '<!doctype html><meta charset="utf-8"><meta name="referrer" content="no-referrer">' +
+    `<meta http-equiv="refresh" content="0;url=${url}"><title>Agent Orrery</title>` +
+    `<script>location.replace(${JSON.stringify(url)})</script>\n`
+  try {
+    // umask 077 gives mode 0600. set -C refuses a file that is there. The URL goes on stdin only.
+    const { exitCode } = await $.process.run(['sh', '-c', 'umask 077; rm -f "$1"; set -C; cat > "$1"', '_', path], { stdin: html })
+    if (exitCode !== 0) return null
+  } catch {
+    return null
+  }
+  S.redirect = { path, timer: $.clock.after(REDIRECT_MS, () => void removeRedirect($)) }
+  return path
+}
+
 /** Stop the child and wait until its stream ends, for 3 s at most. */
 async function stopChild($: EngineInterface): Promise<void> {
   const child = S.child
   S.child = null
+  await removeRedirect($)
   if (child === null) return
   try {
     await child.stream.return(undefined as never)
@@ -106,6 +169,9 @@ function markDown(): void {
   S.up = null
   S.poll?.cancel()
   S.poll = null
+  // A new bridge gets its first snapshot at once.
+  S.last = null
+  S.lastPostAt = 0
 }
 
 /** Spawn one bridge. Resolve on its ready line. Reject after 5 s or when it exits first. */
@@ -157,6 +223,7 @@ function spawnBridge($: EngineInterface, env: Record<string, string>, socket: st
         // The bridge exited on its own, after it was ready.
         S.child = null
         markDown()
+        await removeRedirect($)
       }
     })()
     S.child = child
@@ -167,7 +234,7 @@ async function startBridge($: EngineInterface): Promise<Up> {
   const saved = await read($, bridgeAtom)
   const env = await $.process.hookEnv()
   const id = saved.id ?? hex(4)
-  const socket = await socketFor($, env.CLAUDE_PLUGIN_DATA, id)
+  const socket = await socketFor($, env.CLAUDE_PLUGIN_DATA, id, saved.socket)
   let secret = saved.secret ?? hex(32)
   await update($, bridgeAtom, b => ({ ...b, id, secret }))
   let ready = await spawnBridge($, env, socket, secret, saved.port)
@@ -194,10 +261,9 @@ function ensureBridge($: EngineInterface): Promise<Up> {
       S.up = up
       // The bridge stops 30 s after its start with no snapshot, so send the first one now.
       await tick($)
-      if (S.up !== null) {
-        S.poll?.cancel()
-        S.poll = $.clock.every(POLL_MS, () => void tick($))
-      }
+      if (S.up === null) throw new Error('it did not take the first snapshot')
+      S.poll?.cancel()
+      S.poll = $.clock.every(POLL_MS, () => void tick($))
       return up
     } catch (err) {
       await stopChild($)
@@ -210,15 +276,49 @@ function ensureBridge($: EngineInterface): Promise<Up> {
   return starting
 }
 
+/**
+ * POST to the bridge over its socket. Rejects after 3 s, so a wedged bridge cannot hold
+ * /clear or the session end. A non-2xx answer rejects with BridgeAnswer.
+ */
 async function post($: EngineInterface, socket: string, path: string, body?: unknown): Promise<string> {
-  const res = await $.http.fetch(`http://localhost${path}`, {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    socketPath: socket,
-    ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+  let timer: Timer | null = null
+  const timeout = new Promise<never>((_, reject) => {
+    timer = $.clock.after(POST_MS, () => reject(new Error(`the bridge did not answer in ${POST_MS / 1000} s`)))
   })
-  if (!res.ok) throw new Error(`the bridge answered ${res.status}`)
-  return res.text
+  try {
+    const res = await Promise.race([
+      $.http.fetch(`http://localhost${path}`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        socketPath: socket,
+        ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+      }),
+      timeout,
+    ])
+    if (!res.ok) throw new BridgeAnswer(res.status)
+    return res.text
+  } finally {
+    ;(timer as Timer | null)?.cancel()
+  }
+}
+
+/**
+ * Send one snapshot. An answer that is not 2xx skips it: the bridge is up, and the next tick sends again.
+ * A connection error or a timeout marks the bridge down and stops it. Returns true when the bridge took it.
+ */
+async function send($: EngineInterface, up: Up, snapshot: Snapshot): Promise<boolean> {
+  try {
+    await post($, up.socket, '/snapshot', snapshot)
+    return true
+  } catch (err) {
+    if (err instanceof BridgeAnswer) {
+      $.ui.log(`Agent Orrery: the bridge did not take a snapshot: ${err.message}`, { to: 'debug' })
+      return false
+    }
+    markDown()
+    await stopChild($)
+    return false
+  }
 }
 
 async function publishNext($: EngineInterface): Promise<void> {
@@ -237,13 +337,7 @@ async function publishNext($: EngineInterface): Promise<void> {
   if (sameContent(S.last, built.snapshot) && now - S.lastPostAt < RESEND_MS) return
   const up = S.up
   if (up === null) return
-  try {
-    await post($, up.socket, '/snapshot', built.snapshot)
-  } catch {
-    markDown()
-    await stopChild($)
-    return
-  }
+  if (!(await send($, up, built.snapshot))) return
   S.last = built.snapshot
   S.lastPostAt = now
 }
@@ -270,13 +364,7 @@ async function clearSession($: EngineInterface): Promise<void> {
     const up = S.up
     if (up === null) return
     const now = await $.clock.now()
-    try {
-      await post($, up.socket, '/snapshot', emptySession(now))
-      S.lastPostAt = now
-    } catch {
-      markDown()
-      await stopChild($)
-    }
+    if (await send($, up, emptySession(now))) S.lastPostAt = now
   })()
   const publishing = clearing.finally(() => {
     if (S.publishing === publishing) S.publishing = null
@@ -285,9 +373,26 @@ async function clearSession($: EngineInterface): Promise<void> {
   await publishing
 }
 
+/**
+ * The opener command. On Linux, xdg-open can run the browser in the foreground as the child,
+ * and the host stops that child at a reload. So run it in its own session when setsid is there.
+ */
+export function openerArgv(target: string, sysname: string, hasSetsid: boolean): string[] {
+  if (sysname === 'Darwin') return ['open', target]
+  return hasSetsid ? ['setsid', '-f', 'xdg-open', target] : ['xdg-open', target]
+}
+
+async function hasSetsid($: EngineInterface): Promise<boolean> {
+  try {
+    return (await $.process.run(['sh', '-c', 'command -v setsid'])).exitCode === 0
+  } catch {
+    return false
+  }
+}
+
 /** Start the opener. Do not wait for it. A failure is ignored: the text says to open the URL by hand. */
-function openPage($: EngineInterface, url: string, sysname: string): void {
-  const argv = sysname === 'Darwin' ? ['open', url] : ['xdg-open', url]
+async function openPage($: EngineInterface, target: string, sysname: string): Promise<void> {
+  const argv = openerArgv(target, sysname, sysname !== 'Darwin' && (await hasSetsid($)))
   void (async () => {
     try {
       for await (const piece of $.process.spawn({ argv })) void piece
@@ -324,18 +429,27 @@ export const register: Register = on => {
     } catch (err) {
       return { text: `Agent Orrery did not start its bridge: ${message(err)}.`, isTextDisplayOnly: true }
     }
+    const { sysname } = await $.session.machine()
+    // The demo page reads no agent data, so it gets no pairing code.
+    if (e.args.trim() === 'demo') {
+      const url = `http://127.0.0.1:${up.port}/?demo=1`
+      await openPage($, url, sysname)
+      return { text: `Agent Orrery: ${url}\nIf no tab opened, open this URL.`, isTextDisplayOnly: true }
+    }
     let code: string
     try {
       const v = JSON.parse(await post($, up.socket, '/pair-code')) as { code?: unknown }
-      if (typeof v.code !== 'string') throw new Error('no code')
+      if (typeof v.code !== 'string' || !CODE_RE.test(v.code)) throw new Error('no code')
       code = v.code
     } catch {
+      markDown()
+      await stopChild($)
       return { text: 'Agent Orrery did not get a pairing code from its bridge. Run /orrery again.', isTextDisplayOnly: true }
     }
-    const isDemo = e.args.trim() === 'demo'
-    const url = `http://127.0.0.1:${up.port}/${isDemo ? '?demo=1' : ''}#pair=${code}`
-    const { sysname } = await $.session.machine()
-    openPage($, url, sysname)
+    // Only this user's terminal sees the text. The opener gets the path of a private file.
+    const url = `http://127.0.0.1:${up.port}/#pair=${code}`
+    const file = await writeRedirect($, up.socket, url)
+    if (file !== null) await openPage($, file, sysname)
     return { text: `Agent Orrery: ${url}\nIf no tab opened, open this URL.`, isTextDisplayOnly: true }
   })
 

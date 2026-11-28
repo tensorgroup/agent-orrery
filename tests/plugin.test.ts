@@ -5,6 +5,8 @@ const DATA = '/home/someone/.claude/plugins/data/agent-orrery-inline'
 const START = { cwd: '/work/project', surface: 'terminal', isInteractive: true } as const
 const HEX64 = /^[0-9a-f]{64}$/
 const NOW = 1_000_000
+/** The pair code the fake bridge gives. It is base64url, like a real one. */
+const CODE = 'PairCode_Zx9-0123456789abcdefghijklmnopq'
 
 type Fetch = { url: string; method: string | undefined; socketPath: string | undefined; body: unknown }
 
@@ -13,8 +15,14 @@ type WorldOptions = {
   node?: string
   /** Each bridge spawn, in order, gets the next entry. 'silent' writes nothing and stays up. */
   bridges?: Array<'ready' | 'rotated' | 'silent' | 'exits'>
-  /** The status the fake bridge answers to POST /snapshot. */
-  snapshotStatus?: number
+  /** The status the fake bridge answers to POST /snapshot. 'error' is a connection error. */
+  snapshotStatus?: number | 'error'
+  /** What POST /pair-code gives. 'error' is a connection error. */
+  pairCode?: 'ok' | 'error' | number
+  /** Whether `command -v setsid` finds setsid. */
+  setsid?: boolean
+  /** Whether the old temp socket folder is there (the `test -d` check). */
+  oldFolder?: boolean
   data?: string
   sysname?: string
   /** State the plugin finds at start, by key, as the atoms keep it. */
@@ -26,6 +34,7 @@ function world(on: On, opts: WorldOptions = {}) {
   const clock = mock.clock(on, { now: NOW })
   const spawns: ProcessSpawnRequest[] = []
   const runs: string[][] = []
+  const stdins: Array<{ argv: string[]; stdin: string | undefined }> = []
   const fetches: Fetch[] = []
   const commands: Array<Record<string, unknown>> = []
   const sets: Array<{ key: string; value: unknown }> = []
@@ -54,6 +63,10 @@ function world(on: On, opts: WorldOptions = {}) {
   on('process.hookEnv', () => ({ value: { CLAUDE_PLUGIN_DATA: opts.data ?? DATA, CLAUDE_PID: '4242', CLAUDECODE: '1' } }))
   on('process.run', (_, e) => {
     runs.push([...e.argv])
+    stdins.push({ argv: [...e.argv], stdin: e.init?.stdin })
+    const ok = (code: number) => ({ value: { exitCode: code, stdout: '', stderr: '', isStdoutTruncated: false, isStderrTruncated: false } })
+    if (e.argv[0] === 'sh' && e.argv[2] === 'command -v setsid') return ok(opts.setsid ? 0 : 1)
+    if (e.argv[0] === 'sh' && e.argv[2]?.startsWith('test -d')) return ok(opts.oldFolder ? 0 : 1)
     if (e.argv[0] === 'node') {
       if (opts.node === 'missing') throw new Error('spawn node ENOENT')
       return { value: { exitCode: 0, stdout: `${opts.node ?? 'v22.11.0'}\n`, stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }
@@ -87,9 +100,15 @@ function world(on: On, opts: WorldOptions = {}) {
   on('http.fetch', async (_, e) => {
     const body = typeof e.init?.body === 'string' && e.init.body !== '' ? JSON.parse(e.init.body) : undefined
     fetches.push({ url: e.url, method: e.init?.method, socketPath: e.init?.socketPath, body })
-    if (e.url.endsWith('/pair-code')) return { value: { status: 200, ok: true, headers: {}, text: '{"code":"c0de"}' } }
+    if (e.url.endsWith('/pair-code')) {
+      const pc = opts.pairCode ?? 'ok'
+      if (pc === 'error') throw new Error('connect ECONNREFUSED')
+      if (pc !== 'ok') return { value: { status: pc, ok: false, headers: {}, text: '' } }
+      return { value: { status: 200, ok: true, headers: {}, text: JSON.stringify({ code: CODE }) } }
+    }
     if (hold.snapshot) await hold.snapshot
     const status = opts.snapshotStatus ?? 204
+    if (status === 'error') throw new Error('connect ECONNREFUSED')
     return { value: { status, ok: status < 300, headers: {}, text: '' } }
   })
   on('state.get', async (_, e, next) => {
@@ -106,7 +125,9 @@ function world(on: On, opts: WorldOptions = {}) {
   const bridgeSpawns = () => spawns.filter(s => s.argv[0] === 'node')
   const snapshots = () => fetches.filter(f => f.url.endsWith('/snapshot'))
   const lastSet = (key: string) => [...sets].reverse().find(s => s.key === key)?.value as { shape: string; value: Record<string, unknown> } | undefined
-  return { clock, spawns, runs, fetches, commands, sets, stopped, agents, hold, bridgeSpawns, snapshots, lastSet }
+  const openers = () => spawns.filter(s => s.argv[0] !== 'node')
+  const writes = () => stdins.filter(r => r.argv[0] === 'sh' && r.argv[2]?.includes('umask 077'))
+  return { opts, clock, spawns, runs, stdins, fetches, commands, sets, stopped, agents, hold, bridgeSpawns, snapshots, lastSet, openers, writes }
 }
 
 const orrery = ($: Engine, args = '') =>
@@ -146,7 +167,7 @@ test('/orrery output is display-only and holds the URL with a pair fragment', as
   await $.session.start(START)
   const out = await orrery($)
   expect(out.isTextDisplayOnly).toBe(true)
-  expect(out.text).toContain('http://127.0.0.1:4100/#pair=c0de')
+  expect(out.text).toContain(`http://127.0.0.1:4100/#pair=${CODE}`)
   expect(out.text).toContain('If no tab opened, open this URL.')
 
   const pair = w.fetches.find(f => f.url.endsWith('/pair-code'))
@@ -154,23 +175,102 @@ test('/orrery output is display-only and holds the URL with a pair fragment', as
   expect(pair?.socketPath).toBe(w.bridgeSpawns()[0]!.argv[3])
 
   const demo = await orrery($, 'demo')
-  expect(demo.text).toContain('http://127.0.0.1:4100/?demo=1#pair=c0de')
+  expect(demo.text).toContain('http://127.0.0.1:4100/?demo=1')
+  expect(demo.text).not.toContain('#pair=')
 })
 
-test('/orrery opens the page with open on Darwin and with xdg-open elsewhere', async ($, on) => {
+test('/orrery demo asks for no pair code and opens the demo URL with no fragment', async ($, on) => {
+  const w = world(on)
+  await $.session.start(START)
+  const out = await orrery($, 'demo')
+  await w.clock.settle()
+  expect(out.text).toContain('http://127.0.0.1:4100/?demo=1')
+  expect(w.fetches.filter(f => f.url.endsWith('/pair-code'))).toEqual([])
+  expect(w.openers().map(s => s.argv)).toEqual([['open', 'http://127.0.0.1:4100/?demo=1']])
+  expect(w.writes()).toEqual([])
+})
+
+test('no argv of any spawn or run holds the pair code on Darwin', async ($, on) => {
+  const w = world(on, { sysname: 'Darwin', setsid: true })
+  await $.session.start(START)
+  await orrery($)
+  await orrery($, 'demo')
+  await w.clock.settle()
+  const all = [...w.spawns.map(s => s.argv), ...w.runs]
+  expect(all.some(argv => argv.some(a => a.includes('#pair=') || a.includes(CODE)))).toBe(false)
+  expect(w.openers().length).toBeGreaterThan(0)
+})
+
+test('no argv of any spawn or run holds the pair code on Linux', async ($, on) => {
+  const w = world(on, { sysname: 'Linux', setsid: true })
+  await $.session.start(START)
+  await orrery($)
+  await orrery($, 'demo')
+  await w.clock.settle()
+  const all = [...w.spawns.map(s => s.argv), ...w.runs]
+  expect(all.some(argv => argv.some(a => a.includes('#pair=') || a.includes(CODE)))).toBe(false)
+  expect(w.openers().length).toBeGreaterThan(0)
+})
+
+test('/orrery writes a private redirect file in the run folder, opens its path, and removes it after 30 s', async ($, on) => {
   const w = world(on)
   await $.session.start(START)
   await orrery($)
   await w.clock.settle()
-  expect(w.spawns.find(s => s.argv[0] !== 'node')?.argv).toEqual(['open', 'http://127.0.0.1:4100/#pair=c0de'])
+  const [write] = w.writes()
+  expect(w.writes()).toHaveLength(1)
+  const path = write!.argv[4]!
+  // umask 077 makes the new file mode 0600.
+  expect(write!.argv).toEqual(['sh', '-c', 'umask 077; rm -f "$1"; set -C; cat > "$1"', '_', path])
+  const id = w.lastSet('bridge')?.value.id as string
+  expect(path).toBe(`${DATA}/run/${id}.html`)
+  const url = `http://127.0.0.1:4100/#pair=${CODE}`
+  expect(write!.stdin).toContain(`<meta http-equiv="refresh" content="0;url=${url}">`)
+  expect(write!.stdin).toContain(`location.replace(${JSON.stringify(url)})`)
+  expect(write!.stdin).not.toMatch(/src=|href=/)
+  expect(w.openers().map(s => s.argv)).toEqual([['open', path]])
+
+  const removed = () => w.runs.filter(r => r[0] === 'rm' && r[2] === path)
+  await w.clock.advance(29_999)
+  expect(removed()).toEqual([])
+  await w.clock.advance(1)
+  expect(removed()).toEqual([['rm', '-f', path]])
 })
 
-test('/orrery uses xdg-open on Linux', async ($, on) => {
-  const w = world(on, { sysname: 'Linux' })
+test('the redirect file is removed when the bridge stops', async ($, on) => {
+  const w = world(on)
+  await $.session.start(START)
+  await orrery($)
+  const path = w.writes()[0]!.argv[4]!
+  w.opts.snapshotStatus = 'error'
+  w.agents.push(agent('a1'))
+  await w.clock.advance(1_000)
+  expect(w.stopped).toEqual([0])
+  expect(w.runs).toContainEqual(['rm', '-f', path])
+})
+
+test('/orrery opens the file with open on Darwin', async ($, on) => {
+  const w = world(on)
   await $.session.start(START)
   await orrery($)
   await w.clock.settle()
-  expect(w.spawns.find(s => s.argv[0] !== 'node')?.argv).toEqual(['xdg-open', 'http://127.0.0.1:4100/#pair=c0de'])
+  expect(w.openers().map(s => s.argv)).toEqual([['open', w.writes()[0]!.argv[4]]])
+})
+
+test('/orrery on Linux runs xdg-open detached with setsid when setsid is there', async ($, on) => {
+  const w = world(on, { sysname: 'Linux', setsid: true })
+  await $.session.start(START)
+  await orrery($)
+  await w.clock.settle()
+  expect(w.openers().map(s => s.argv)).toEqual([['setsid', '-f', 'xdg-open', w.writes()[0]!.argv[4]]])
+})
+
+test('/orrery on Linux uses plain xdg-open when there is no setsid', async ($, on) => {
+  const w = world(on, { sysname: 'Linux', setsid: false })
+  await $.session.start(START)
+  await orrery($)
+  await w.clock.settle()
+  expect(w.openers().map(s => s.argv)).toEqual([['xdg-open', w.writes()[0]!.argv[4]]])
 })
 
 test('/orrery is terminal-only', async ($, on) => {
@@ -212,7 +312,7 @@ test('/orrery reports a bridge that does not get ready in 5 s', async ($, on) =>
   // The next /orrery tries again.
   const again = await orrery($)
   expect(w.bridgeSpawns()).toHaveLength(2)
-  expect(again.text).toContain('#pair=c0de')
+  expect(again.text).toContain(`#pair=${CODE}`)
 })
 
 test('/orrery reports a bridge that exits before it is ready', async ($, on) => {
@@ -226,24 +326,140 @@ test('/orrery reports a bridge that exits before it is ready', async ($, on) => 
   // The next /orrery tries again.
   const again = await orrery($)
   expect(w.bridgeSpawns()).toHaveLength(2)
-  expect(again.text).toContain('#pair=c0de')
+  expect(again.text).toContain(`#pair=${CODE}`)
 })
 
-test('a failed snapshot POST stops the poll and the bridge', async ($, on) => {
-  const w = world(on, { snapshotStatus: 500 })
+test('a bridge that does not take the first snapshot does not start', async ($, on) => {
+  const w = world(on, { snapshotStatus: 'error' })
   await $.session.start(START)
-  await orrery($)
+  const out = await orrery($)
   await w.clock.settle()
+  expect(out.text).toContain('did not start')
+  expect(out.text).not.toContain('#pair=')
   expect(w.snapshots()).toHaveLength(1)
   expect(w.stopped).toEqual([0])
 
+  // The next /orrery starts a new bridge.
+  w.opts.snapshotStatus = 204
+  const again = await orrery($)
+  expect(w.bridgeSpawns()).toHaveLength(2)
+  expect(again.text).toContain(`#pair=${CODE}`)
+})
+
+test('a connection error on a snapshot POST stops the poll and the bridge', async ($, on) => {
+  const w = world(on)
+  await $.session.start(START)
+  await orrery($)
+  w.opts.snapshotStatus = 'error'
   w.agents.push(agent('a1'))
+  await w.clock.advance(1_000)
+  expect(w.snapshots()).toHaveLength(2)
+  expect(w.stopped).toEqual([0])
   await w.clock.advance(6_000)
-  expect(w.snapshots()).toHaveLength(1)
+  expect(w.snapshots()).toHaveLength(2)
 
   // The next /orrery starts a new bridge.
+  w.opts.snapshotStatus = 204
   await orrery($)
   expect(w.bridgeSpawns()).toHaveLength(2)
+})
+
+test('a 4xx answer skips that snapshot and keeps the bridge', async ($, on) => {
+  const w = world(on, { snapshotStatus: 400 })
+  await $.session.start(START)
+  const out = await orrery($)
+  expect(out.text).toContain(`#pair=${CODE}`)
+  expect(w.snapshots()).toHaveLength(1)
+  // The snapshot was not taken, so the next tick sends it again.
+  await w.clock.advance(1_000)
+  expect(w.snapshots()).toHaveLength(2)
+  expect(w.stopped).toEqual([])
+})
+
+test('a 5xx answer skips that snapshot and keeps the bridge', async ($, on) => {
+  const w = world(on, { snapshotStatus: 503 })
+  await $.session.start(START)
+  const out = await orrery($)
+  expect(out.text).toContain(`#pair=${CODE}`)
+  expect(w.snapshots()).toHaveLength(1)
+  // The snapshot was not taken, so the next tick sends it again.
+  await w.clock.advance(1_000)
+  expect(w.snapshots()).toHaveLength(2)
+  expect(w.stopped).toEqual([])
+})
+
+test('a snapshot POST times out after 3 s and marks the bridge down', async ($, on) => {
+  const w = world(on)
+  await $.session.start(START)
+  await orrery($)
+  let release = () => {}
+  w.hold.snapshot = new Promise<void>(r => (release = r))
+  w.agents.push(agent('a1'))
+  await w.clock.advance(1_000)
+  expect(w.snapshots()).toHaveLength(2)
+  await w.clock.advance(2_999)
+  expect(w.stopped).toEqual([])
+  await w.clock.advance(1)
+  expect(w.stopped).toEqual([0])
+  w.hold.snapshot = null
+  release()
+
+  await orrery($)
+  expect(w.bridgeSpawns()).toHaveLength(2)
+})
+
+test('clear does not hang on a wedged bridge', async ($, on) => {
+  const w = world(on)
+  await $.session.start(START)
+  await orrery($)
+  let release = () => {}
+  w.hold.snapshot = new Promise<void>(r => (release = r))
+  let isEnded = false
+  const ended = $.session.end({ reason: 'clear', sessionId: 's1', resume: { sessionId: 's1' } } as never).then(() => {
+    isEnded = true
+  })
+  await w.clock.advance(2_999)
+  expect(isEnded).toBe(false)
+  await w.clock.advance(1)
+  await ended
+  expect(isEnded).toBe(true)
+  expect(w.stopped).toEqual([0])
+  w.hold.snapshot = null
+  release()
+})
+
+test('a /pair-code connection error stops the bridge, and the next bridge gets its first snapshot at once', async ($, on) => {
+  const w = world(on, { pairCode: 'error' })
+  await $.session.start(START)
+  const out = await orrery($)
+  expect(out.text).toContain('did not get a pairing code')
+  expect(w.stopped).toEqual([0])
+  expect(w.snapshots()).toHaveLength(1)
+
+  // Same content, less than 5 s later: the new bridge still gets a snapshot at once.
+  w.opts.pairCode = 'ok'
+  const again = await orrery($)
+  expect(again.text).toContain(`#pair=${CODE}`)
+  expect(w.bridgeSpawns()).toHaveLength(2)
+  expect(w.snapshots()).toHaveLength(2)
+  expect(w.snapshots()[1]!.socketPath).toBe(w.bridgeSpawns()[1]!.argv[3])
+})
+
+test('a /pair-code 500 stops the bridge, and the next bridge gets its first snapshot at once', async ($, on) => {
+  const w = world(on, { pairCode: 500 })
+  await $.session.start(START)
+  const out = await orrery($)
+  expect(out.text).toContain('did not get a pairing code')
+  expect(w.stopped).toEqual([0])
+  expect(w.snapshots()).toHaveLength(1)
+
+  // Same content, less than 5 s later: the new bridge still gets a snapshot at once.
+  w.opts.pairCode = 'ok'
+  const again = await orrery($)
+  expect(again.text).toContain(`#pair=${CODE}`)
+  expect(w.bridgeSpawns()).toHaveLength(2)
+  expect(w.snapshots()).toHaveLength(2)
+  expect(w.snapshots()[1]!.socketPath).toBe(w.bridgeSpawns()[1]!.argv[3])
 })
 
 test('overlapping /orrery calls start one bridge', async ($, on) => {
@@ -251,8 +467,8 @@ test('overlapping /orrery calls start one bridge', async ($, on) => {
   await $.session.start(START)
   const [a, b] = await Promise.all([orrery($), orrery($)])
   expect(w.bridgeSpawns()).toHaveLength(1)
-  expect(a.text).toContain('#pair=c0de')
-  expect(b.text).toContain('#pair=c0de')
+  expect(a.text).toContain(`#pair=${CODE}`)
+  expect(b.text).toContain(`#pair=${CODE}`)
 })
 
 test('socket name is per instance', async ($, on) => {
@@ -276,6 +492,32 @@ test('a long data path puts the socket in a private temp folder', async ($, on) 
   expect(w.runs).toContainEqual(['mktemp', '-d'])
   const id = w.lastSet('bridge')?.value.id as string
   expect(w.bridgeSpawns()[0]!.argv[3]).toBe(`/tmp/tmp.Ab12Cd/${id}.sock`)
+})
+
+test('a long data path uses the saved temp folder again while it is there', async ($, on) => {
+  const w = world(on, {
+    data: '/home/someone/' + 'x'.repeat(100),
+    oldFolder: true,
+    seed: { bridge: { shape: 'bridge-1', value: { wanted: false, id: '0badc0de', port: 4321, socket: '/tmp/tmp.Old123/0badc0de.sock', secret: 'ab'.repeat(32) } } },
+  })
+  await $.session.start(START)
+  await orrery($)
+  const socket = w.bridgeSpawns()[0]!.argv[3]
+  expect(w.runs).not.toContainEqual(['mktemp', '-d'])
+  expect(socket).toBe('/tmp/tmp.Old123/0badc0de.sock')
+})
+
+test('a long data path makes a new temp folder when the saved one is gone', async ($, on) => {
+  const w = world(on, {
+    data: '/home/someone/' + 'x'.repeat(100),
+    oldFolder: false,
+    seed: { bridge: { shape: 'bridge-1', value: { wanted: false, id: '0badc0de', port: 4321, socket: '/tmp/tmp.Old123/0badc0de.sock', secret: 'ab'.repeat(32) } } },
+  })
+  await $.session.start(START)
+  await orrery($)
+  const socket = w.bridgeSpawns()[0]!.argv[3]
+  expect(w.runs).toContainEqual(['mktemp', '-d'])
+  expect(socket).toBe('/tmp/tmp.Ab12Cd/0badc0de.sock')
 })
 
 test('posts snapshots over the socket only when content changed or after 5 s', async ($, on) => {
@@ -348,7 +590,7 @@ test('a rotated ready line makes a new secret', async ($, on) => {
   expect(fresh).not.toBe(secret)
   expect(second!.argv[second!.argv.indexOf('--port') + 1]).toBe('5555')
   expect(w.lastSet('bridge')?.value).toMatchObject({ port: 5555, secret: fresh })
-  expect(out.text).toContain('http://127.0.0.1:5555/#pair=c0de')
+  expect(out.text).toContain(`http://127.0.0.1:5555/#pair=${CODE}`)
 })
 
 test('does not start the bridge at session start when not wanted or not interactive', async ($, on) => {

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { fmtAge, fmtEffort, fmtPct, fmtTokens, modelLabel } from '../../src/ui/format'
+import { fmtAge, fmtEffort, fmtPct, fmtTokens, modelLabel, modelText } from '../../src/ui/format'
 
 describe('format', () => {
   it('fmtAge', () => {
@@ -26,6 +26,19 @@ describe('format', () => {
     expect(modelLabel('gpt-something-very-long-id')).toBe('gpt-something-ve')
     expect(modelLabel('local')).toBe('local')
     expect(modelLabel(null)).toBe('?')
+  })
+  it('modelLabel finds the family and version inside a longer id', () => {
+    expect(modelLabel('claude-opus-5-5[1m]')).toBe('Opus 5.5')
+    expect(modelLabel('us.anthropic.claude-opus-5-5-v1:0')).toBe('Opus 5.5')
+    expect(modelLabel('claude-haiku-5-5-20261001')).toBe('Haiku 5.5')
+    expect(modelLabel('claude-sonnet-4-20250514')).toBe('Sonnet 4')
+    expect(modelLabel('claude-fable-5-2')).toBe('Fable 5.2')
+  })
+  it('modelText gives the short name and the full id', () => {
+    expect(modelText('claude-opus-5-5[1m]')).toBe('Opus 5.5 (claude-opus-5-5[1m])')
+    expect(modelText('claude-opus-5-5')).toBe('Opus 5.5 (claude-opus-5-5)')
+    expect(modelText('gpt-something-very-long-id')).toBe('gpt-something-very-long-id')
+    expect(modelText(null)).toBe('?')
   })
   it('fmtEffort', () => {
     expect(fmtEffort('high')).toBe('high')

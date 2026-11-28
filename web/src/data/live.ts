@@ -9,6 +9,12 @@ export type Source = {
 
 export const TICKET_KEY = 'orrery.ticket'
 export const STALE_MS = 15_000
+/** A pair code works for 60 s. The page retries a failed POST /pair only while the code is younger. */
+export const CODE_LIFE_MS = 60_000
+const RETRY_MS = 1_000
+const RETRY_MAX_MS = 30_000
+/** EventSource.CLOSED. The browser does not reconnect a source in this state. */
+const ES_CLOSED = 2
 
 /** Read the pair code from the URL fragment. Remove the fragment from the address bar. */
 export function readPairCode(loc: Location, hist: History): string | null {
@@ -44,6 +50,7 @@ type Opts = {
   loc: Location
   hist: History
   setInterval: typeof setInterval
+  setTimeout?: typeof setTimeout
 }
 
 export function connectLive(opts: Opts): Source {
@@ -54,6 +61,10 @@ export function connectLive(opts: Opts): Source {
       let es: EventSource | null = null
       let timer: ReturnType<typeof setInterval> | null = null
       let closed = false
+      let failures = 0
+      const later = opts.setTimeout ?? globalThis.setTimeout
+      /** The next wait: 1 s, then twice as long each time, at most 30 s. */
+      const backoff = (): number => Math.min(RETRY_MS * 2 ** failures++, RETRY_MAX_MS)
 
       const step = (ev: ConnEvent) => {
         const next = nextState(state, ev, opts.now() - lastSnapshotAt)
@@ -75,6 +86,7 @@ export function connectLive(opts: Opts): Source {
         let opened = false
         source.addEventListener('open', () => {
           opened = true
+          failures = 0
           step('open')
         })
         source.addEventListener('snapshot', (e) => {
@@ -91,58 +103,86 @@ export function connectLive(opts: Opts): Source {
         })
         source.addEventListener('error', () => {
           if (closed || es !== source) return
-          if (opened) {
+          const isDead = source.readyState === ES_CLOSED
+          // After an open, the browser reconnects a source that is not closed.
+          if (opened && !isDead) {
             step('error')
             return
           }
           // EventSource cannot read a status code. Probe once to find a 401.
-          void probe(ticket, source)
+          void probe(ticket, source, isDead)
         })
       }
 
-      const probe = async (ticket: string, source: EventSource) => {
+      /** A 401 is unpaired. Otherwise it is disconnected, and a closed source opens again after a wait. */
+      const probe = async (ticket: string, source: EventSource, isDead: boolean) => {
         const ctl = new AbortController()
+        let status = 0
         try {
-          const res = await opts.fetch(`/events?t=${encodeURIComponent(ticket)}`, { signal: ctl.signal })
-          ctl.abort()
-          if (closed || es !== source) return
-          if (res.status === 401) unpair()
-          else step('error')
+          status = (await opts.fetch(`/events?t=${encodeURIComponent(ticket)}`, { signal: ctl.signal })).status
         } catch {
-          ctl.abort()
-          if (!closed && es === source) step('error')
+          // No answer: the bridge is not there now.
         }
+        ctl.abort()
+        if (closed || es !== source) return
+        if (status === 401) {
+          unpair()
+          return
+        }
+        step('error')
+        if (!isDead) return
+        source.close()
+        later(() => {
+          if (!closed && es === source) open(ticket)
+        }, backoff())
       }
 
-      const start = async () => {
-        const code = readPairCode(opts.loc, opts.hist)
+      /** POST the pair code. A network failure retries after a wait while the code is younger than 60 s. */
+      const pairWith = async (code: string, codeAt: number): Promise<void> => {
         let ticket: string | null = null
-        if (code) {
-          try {
-            const res = await opts.fetch('/pair', {
-              method: 'POST',
-              headers: { 'content-type': 'application/json' },
-              body: JSON.stringify({ code }),
-            })
-            if (res.ok) {
-              const body = (await res.json()) as { ticket?: unknown }
-              if (typeof body.ticket === 'string') ticket = body.ticket
-            }
-          } catch {
-            if (!closed) step('error')
+        try {
+          const res = await opts.fetch('/pair', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ code }),
+          })
+          if (res.ok) {
+            const body = (await res.json()) as { ticket?: unknown }
+            if (typeof body.ticket === 'string') ticket = body.ticket
+          }
+        } catch {
+          if (closed) return
+          if (opts.now() - codeAt >= CODE_LIFE_MS) {
+            step('unauthorized')
             return
           }
-          if (ticket) opts.storage.setItem(TICKET_KEY, ticket)
-          else opts.storage.removeItem(TICKET_KEY)
-        } else {
-          ticket = opts.storage.getItem(TICKET_KEY)
+          step('error')
+          later(() => {
+            if (closed) return
+            if (opts.now() - codeAt >= CODE_LIFE_MS) step('unauthorized')
+            else void pairWith(code, codeAt)
+          }, backoff())
+          return
         }
+        failures = 0
+        if (ticket) opts.storage.setItem(TICKET_KEY, ticket)
+        else opts.storage.removeItem(TICKET_KEY)
+        go(ticket)
+      }
+
+      const go = (ticket: string | null) => {
         if (closed) return
         if (!ticket) {
           step('unauthorized')
           return
         }
         open(ticket)
+      }
+
+      const start = async () => {
+        const code = readPairCode(opts.loc, opts.hist)
+        if (code) await pairWith(code, opts.now())
+        else go(opts.storage.getItem(TICKET_KEY))
       }
 
       onState(state)

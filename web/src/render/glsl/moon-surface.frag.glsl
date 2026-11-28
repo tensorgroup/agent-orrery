@@ -72,11 +72,14 @@ vec3 craterLayer(vec3 p, float scale, float density, float salt) {
         h += (bowl + rim + ejecta + peak) * fade * w;
         // Rays on young craters: streaks outward by the angle around the center.
         float young = smoothstep(0.8, 0.95, age);
-        vec3 dir = dv / max(dist, 1e-5);
-        float streak = smoothstep(0.3, 0.8, snoise(dir * 7.0 + ha * 40.0));
-        float reach = (1.0 - smoothstep(0.2, 1.15, dist)) * smoothstep(0.7, 1.05, u);
-        ray = max(ray, w * young * streak * reach);
-        fresh = max(fresh, w * young * (1.0 - smoothstep(0.9, 1.4, u)));
+        // Only young craters have rays. Skip the ray noise for the others, which is most of them.
+        if (young > 0.0) {
+          vec3 dir = dv / max(dist, 1e-5);
+          float streak = smoothstep(0.3, 0.8, snoise(dir * 7.0 + ha * 40.0));
+          float reach = (1.0 - smoothstep(0.2, 1.15, dist)) * smoothstep(0.7, 1.05, u);
+          ray = max(ray, w * young * streak * reach);
+          fresh = max(fresh, w * young * (1.0 - smoothstep(0.9, 1.4, u)));
+        }
       }
     }
   }

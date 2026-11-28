@@ -1,6 +1,6 @@
 // The agent tree. Rows nest like the orbits. A render updates rows in place, so focus stays.
 import type { AgentRow, Snapshot } from '../../../contract/snapshot'
-import { fmtAge, fmtEffort, fmtPct, fmtTokens, modelLabel } from './format'
+import { fmtAge, fmtEffort, fmtPct, fmtTokens, modelText } from './format'
 
 type State = {
   ul: HTMLUListElement
@@ -36,7 +36,7 @@ function updateRow(li: HTMLLIElement, a: AgentRow, now: number): void {
   const f = li.firstElementChild!.children
   const end = a.endedAt ?? now
   setText(f[0], a.name)
-  setText(f[1], modelLabel(a.model))
+  setText(f[1], modelText(a.model))
   setText(f[2], fmtEffort(a.effort))
   setText(f[3], `${fmtTokens(a.tokens)} / ${fmtTokens(a.window)} (${fmtPct(a.tokens, a.window)})`)
   setText(f[4], fmtAge(end - a.start))
@@ -79,6 +79,8 @@ export function renderTree(
   s: Snapshot,
   selectedId: string | null,
   onSelect: (id: string) => void,
+  /** The page clock in ms, so ages move each second and agree with the labels. */
+  now: number = s.t,
 ): void {
   let st = states.get(root)
   if (!st) {
@@ -111,7 +113,7 @@ export function renderTree(
         li = makeRow(a.id)
         st.rows.set(a.id, li)
       }
-      updateRow(li, a, s.t)
+      updateRow(li, a, now)
       if (ul.children[i] !== li) ul.insertBefore(li, ul.children[i] ?? null)
       li.setAttribute('aria-selected', String(a.id === selectedId))
       place(li.lastElementChild as HTMLElement, kids.get(a.id) ?? [])

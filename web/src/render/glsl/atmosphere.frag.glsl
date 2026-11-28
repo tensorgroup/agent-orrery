@@ -4,6 +4,7 @@
 uniform float uTime;
 uniform vec3 uRim;
 uniform float uAurora;
+uniform float uDim; // 1 is normal; waiting and idle make it smaller
 varying vec3 vObj;
 varying vec3 vWorld;
 varying vec3 vNormal;
@@ -44,5 +45,5 @@ void main() {
   }
   float a = clamp(aRim + aAur, 0.0, 0.7);
   vec3 col = mix(uRim, vec3(0.25, 1.0, 0.55), aAur / max(aRim + aAur, 1e-4));
-  gl_FragColor = vec4(min(col, vec3(1.0)), a);
+  gl_FragColor = vec4(min(col, vec3(1.0)) * clamp(uDim, 0.0, 1.0), a);
 }

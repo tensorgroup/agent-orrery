@@ -4,8 +4,8 @@ export const R = {
   // Pixel ratio.
   PIXEL_RATIO_MAX: 2,
   FRAME_WINDOW: 60,
-  SLOW_MS: 18,
-  FAST_MS: 14,
+  SLOW_MS: 20,
+  FAST_MS: 17.2,
   RAISE_AFTER_MS: 5000,
   RATIO_STEP: 0.25,
 

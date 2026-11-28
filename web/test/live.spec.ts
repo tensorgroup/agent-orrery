@@ -21,6 +21,7 @@ class FakeES {
   static all: FakeES[] = []
   listeners = new Map<string, ((e: any) => void)[]>()
   closed = false
+  readyState = 0
   constructor(public url: string) {
     FakeES.all.push(this)
   }
@@ -29,6 +30,7 @@ class FakeES {
   }
   close() {
     this.closed = true
+    this.readyState = 2
   }
   emit(t: string, e: any = {}) {
     for (const f of this.listeners.get(t) ?? []) f(e)
@@ -54,6 +56,7 @@ function setup(opts: { hash?: string; stored?: Record<string, string>; fetch?: a
   const storage = store(opts.stored)
   let nowMs = 1000
   let tick: () => void = () => {}
+  const timers: Array<{ f: () => void; ms: number }> = []
   const fetchFn =
     opts.fetch ?? vi.fn(async () => new Response(JSON.stringify({ ticket: 'T1.sig' }), { status: 200 }))
   const source = connectLive({
@@ -67,11 +70,17 @@ function setup(opts: { hash?: string; stored?: Record<string, string>; fetch?: a
       tick = f
       return 1
     }) as unknown as typeof setInterval,
+    setTimeout: ((f: () => void, ms: number) => {
+      timers.push({ f, ms })
+      return timers.length
+    }) as unknown as typeof setTimeout,
   })
   const states: ConnState[] = []
   const snaps: Snapshot[] = []
   source.subscribe((s) => snaps.push(s), (s) => states.push(s))
-  return { fetchFn, storage, states, snaps, h, advance: (ms: number) => { nowMs += ms; tick() } }
+  /** Run the oldest timer. */
+  const fire = () => timers.shift()!.f()
+  return { fetchFn, storage, states, snaps, h, timers, fire, advance: (ms: number) => { nowMs += ms; tick() } }
 }
 
 describe('readPairCode', () => {
@@ -168,6 +177,101 @@ describe('connectLive', () => {
     expect(t.states.at(-1)).toBe('new-session')
     es.emit('snapshot', { data: JSON.stringify(snap(3)) })
     expect(t.states.at(-1)).toBe('live')
+  })
+
+  it('an error that closes the source after open probes, and a 401 is unpaired', async () => {
+    const fetchFn = vi.fn(async (_u: string) => new Response('', { status: 401 }))
+    const t = setup({ stored: { 'orrery.ticket': 'OLD' }, fetch: fetchFn })
+    await flush()
+    const es = FakeES.all[0]!
+    es.emit('open')
+    es.readyState = 2
+    es.emit('error')
+    await flush()
+    expect(fetchFn).toHaveBeenCalledTimes(1)
+    expect(fetchFn.mock.calls[0]![0]).toBe('/events?t=OLD')
+    expect(t.states.at(-1)).toBe('unpaired')
+    expect(t.timers).toHaveLength(0)
+  })
+
+  it('a closed source with no 401 opens again with backoff', async () => {
+    const fetchFn = vi.fn(async () => new Response('', { status: 200 }))
+    const t = setup({ stored: { 'orrery.ticket': 'OK' }, fetch: fetchFn })
+    await flush()
+    const first = FakeES.all[0]!
+    first.emit('open')
+    first.readyState = 2
+    first.emit('error')
+    await flush()
+    expect(t.states.at(-1)).toBe('disconnected')
+    expect(t.timers.map((x) => x.ms)).toEqual([1000])
+    t.fire()
+    expect(FakeES.all).toHaveLength(2)
+    expect(FakeES.all[1]!.url).toBe('/events?t=OK')
+    // It fails again before open: the wait doubles.
+    FakeES.all[1]!.readyState = 2
+    FakeES.all[1]!.emit('error')
+    await flush()
+    expect(t.timers.map((x) => x.ms)).toEqual([2000])
+    t.fire()
+    // An open resets the backoff, and a snapshot makes it live.
+    const third = FakeES.all[2]!
+    third.emit('open')
+    third.emit('snapshot', { data: JSON.stringify(snap(1)) })
+    expect(t.states.at(-1)).toBe('live')
+    third.readyState = 2
+    third.emit('error')
+    await flush()
+    expect(t.timers.map((x) => x.ms)).toEqual([1000])
+  })
+
+  it('an error after open while the browser reconnects does not probe', async () => {
+    const fetchFn = vi.fn(async () => new Response('', { status: 200 }))
+    const t = setup({ stored: { 'orrery.ticket': 'OK' }, fetch: fetchFn })
+    await flush()
+    const es = FakeES.all[0]!
+    es.emit('open')
+    es.emit('error')
+    await flush()
+    expect(fetchFn).not.toHaveBeenCalled()
+    expect(t.states.at(-1)).toBe('disconnected')
+    expect(t.timers).toHaveLength(0)
+  })
+
+  it('a network failure of POST /pair retries while the code is younger than 60 s, then is unpaired', async () => {
+    const fetchFn = vi.fn(async () => {
+      throw new TypeError('Failed to fetch')
+    })
+    const t = setup({ hash: '#pair=code1', fetch: fetchFn })
+    await flush()
+    expect(t.states.at(-1)).toBe('disconnected')
+    expect(t.timers).toHaveLength(1)
+    t.advance(30_000)
+    t.fire()
+    await flush()
+    expect(fetchFn).toHaveBeenCalledTimes(2)
+    expect(JSON.parse((fetchFn.mock.calls[1] as unknown as [string, RequestInit])[1].body as string)).toEqual({ code: 'code1' })
+    expect(t.timers).toHaveLength(1)
+    t.advance(30_000)
+    t.fire()
+    await flush()
+    expect(t.states.at(-1)).toBe('unpaired')
+    expect(t.timers).toHaveLength(0)
+    expect(FakeES.all).toHaveLength(0)
+  })
+
+  it('a POST /pair that works on a retry opens the stream', async () => {
+    let n = 0
+    const fetchFn = vi.fn(async () => {
+      if (n++ === 0) throw new TypeError('Failed to fetch')
+      return new Response(JSON.stringify({ ticket: 'T2.sig' }), { status: 200 })
+    })
+    const t = setup({ hash: '#pair=code1', fetch: fetchFn })
+    await flush()
+    t.fire()
+    await flush()
+    expect(t.storage.getItem('orrery.ticket')).toBe('T2.sig')
+    expect(FakeES.all[0]!.url).toBe('/events?t=T2.sig')
   })
 
   it('ignores a snapshot with bad JSON or another version', async () => {

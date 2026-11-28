@@ -51,8 +51,10 @@ const frag = /* glsl */ `
   void main() {
     vec2 p = vUv * uHalfPx;
     float d = length(p);
-    // The angle from the top, clockwise. The small offset keeps atan away from (0, 0).
-    float ang = atan(p.x, p.y + 1e-5);
+    // Only the ring band and the ticks draw. Discard the rest first, so atan never sees (0, 0).
+    if (d < max(uRingPx - 5.0, 1.0) || d > uRingPx + 10.0) discard;
+    // The angle from the top, clockwise.
+    float ang = atan(p.x, p.y);
     if (ang < 0.0) ang += TAU;
     float pulse = 1.0 + 0.18 * uThick * sin(uTime * 2.2);
     float w = mix(2.0, 4.5, uThick) * pulse;

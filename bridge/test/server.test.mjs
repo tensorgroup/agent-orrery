@@ -203,7 +203,7 @@ test('serves index.html with the security headers and .js as text/javascript', T
   assert.equal(res.status, 200)
   assert.match(res.headers['content-type'], /^text\/html/)
   assert.equal(res.body, '<!doctype html><title>t</title>')
-  assert.equal(res.headers['content-security-policy'], "default-src 'self'; connect-src 'self'; script-src 'self'")
+  assert.equal(res.headers['content-security-policy'], "default-src 'self'; connect-src 'self'; script-src 'self'; frame-ancestors 'none'")
   assert.equal(res.headers['x-content-type-options'], 'nosniff')
   assert.equal(res.headers['referrer-policy'], 'no-referrer')
   assert.equal(res.headers['cache-control'], 'no-store')
@@ -382,6 +382,17 @@ test('does not remove a live socket', T, async () => {
   await assert.rejects(b.ready, /exited 1; stderr: orrery bridge: .*in use/)
   assert.equal(statSync(a.socket).ino, ino)
   assert.equal((await request({ socketPath: a.socket, method: 'POST', path: '/pair-code' })).status, 200)
+})
+
+test('waits for a live socket to go away for 3 s', T, async () => {
+  const dir = tempDir()
+  const a = startBridge({ dir })
+  await a.ready
+  const b = startBridge({ dir })
+  // The old bridge stops 1 s later, as at a reload.
+  setTimeout(() => a.child.kill('SIGTERM'), 1000)
+  await b.ready
+  assert.equal((await request({ socketPath: b.socket, method: 'POST', path: '/pair-code' })).status, 200)
 })
 
 test('removes a stale socket and refuses a file that is not a socket', T, async () => {

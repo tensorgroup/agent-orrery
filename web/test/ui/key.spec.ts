@@ -21,4 +21,9 @@ describe('renderKey', () => {
       expect(t.toLowerCase()).toContain(w.toLowerCase())
     }
   })
+  it('says what no ticks mean', () => {
+    const el = document.createElement('div')
+    renderKey(el, null)
+    expect(el.textContent).toContain('No ticks: the effort is not known.')
+  })
 })

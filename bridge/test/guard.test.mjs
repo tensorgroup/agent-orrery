@@ -21,7 +21,7 @@ test('checkOrigin accepts an absent origin and the page origin only', () => {
 
 test('SECURITY_HEADERS has the exact values', () => {
   assert.deepEqual(SECURITY_HEADERS, {
-    'Content-Security-Policy': "default-src 'self'; connect-src 'self'; script-src 'self'",
+    'Content-Security-Policy': "default-src 'self'; connect-src 'self'; script-src 'self'; frame-ancestors 'none'",
     'X-Content-Type-Options': 'nosniff',
     'Referrer-Policy': 'no-referrer',
     'Cache-Control': 'no-store',

@@ -76,15 +76,21 @@ let selected: string | null = null
 let speed = 1
 let stage: Stage | null = null
 let noGl = false
+/** True after a GPU reset. The baked textures are empty then, so the page asks for a reload. */
+let glLost = false
 
 function draw(): void {
   renderHeader(header, snap, conn, now())
-  renderTree(tree, snap, selected, select)
+  renderTree(tree, snap, selected, select, now())
   if (snap.session.depthLimit !== keyDepth) {
     keyDepth = snap.session.depthLimit
     renderKey(keyEl, keyDepth)
   }
-  statusLine.textContent = noGl ? 'This browser cannot show WebGL. The agent tree still works.' : STATUS_TEXT[conn]
+  statusLine.textContent = noGl
+    ? 'This browser cannot show WebGL. The agent tree still works.'
+    : glLost
+      ? 'The graphics were reset. Reload the page.'
+      : STATUS_TEXT[conn]
 }
 
 /** Select a body. The camera then follows it. */
@@ -164,6 +170,11 @@ function systemRadius(w: World): number {
 // The renderer. Without WebGL the page still shows the header and the tree.
 const canvas = document.createElement('canvas')
 stageEl.append(canvas)
+canvas.addEventListener('webglcontextlost', (e) => {
+  e.preventDefault()
+  glLost = true
+  draw()
+})
 try {
   stage = createStage(canvas)
 } catch {
@@ -299,7 +310,7 @@ if (stage) {
     }
     gauges.sync(world, pos)
     trails.sync(world, pos, now())
-    fx.sync(world, pos, performance.now())
+    fx.sync(world, pos, performance.now(), (p) => cssPxPerUnit(st, p))
     labels.sync(world, pos, now(), {
       selected,
       hovered,

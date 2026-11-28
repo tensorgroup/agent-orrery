@@ -455,8 +455,15 @@ export function applySnapshot(w: World, s: Snapshot): World {
     const b = w.bodies.get(r.id)!
     b.row = r
     b.missing = 0
-    if (fresh.has(b.id) || isSun(b)) continue
+    if (fresh.has(b.id)) continue
     const live = b.phase === 'forming' || b.phase === 'orbit'
+    if (isSun(b)) {
+      // A sun that faded (for example after one empty snapshot at /clear)
+      // comes back when its row is present again. Its radius grows from its
+      // current value, so it does not jump.
+      if (!live && !ENDED.has(r.status)) setPhase(b, 'forming')
+      continue
+    }
     if (ENDED.has(r.status)) {
       if (live && r.status === 'done') startSpiral(w, b, t)
       else if (live) setPhase(b, 'fade')

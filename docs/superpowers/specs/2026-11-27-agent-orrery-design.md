@@ -142,9 +142,23 @@ bridge (node <plugin root>/bridge/server.mjs, cwd = plugin root)
   bridge exits after 30 s with no snapshot, and it checks `CLAUDE_PID` every 5 s.
 - `/orrery` checks for `node` 22 or later with `$.process.run(['node', '--version'])`, and it
   prints a clear message when node is missing.
-- `/orrery` opens the URL with `open` (macOS) or `xdg-open` (Linux), and prints it. Its output
-  is display-only (`isTextDisplayOnly: true`), so the URL does not go to the model. A failed
-  open prints the URL and says to open it by hand.
+- `/orrery` prints the URL. Its output is display-only (`isTextDisplayOnly: true`), so the
+  URL does not go to the model. Only the user's terminal shows it.
+- `/orrery` does not put the pairing URL on a command line, because other local users can
+  read process arguments. It writes a small redirect HTML file (mode 0600) into the bridge's
+  0700 socket folder. The file holds only a `<meta http-equiv="refresh">` and a
+  `location.replace` to the full URL, and loads nothing else. The plugin writes the file
+  through `sh -c 'umask 077; …'` with the HTML on standard input. Then it opens the file path
+  with `open` (macOS) or `xdg-open` (Linux; `setsid -f xdg-open` when `setsid` is there, so
+  the browser does not stop at a reload). The plugin deletes the file after 30 s, and when
+  the bridge stops. If the open fails, the user opens the printed URL by hand.
+- `/orrery demo` asks for no pairing code. It opens `http://127.0.0.1:<port>/?demo=1` with no
+  fragment.
+- When the bridge starts, an old socket that still answers can belong to a bridge that is
+  stopping at a reload. The bridge probes it again every 100 ms for 3 s, then it stops with
+  an error. It removes a socket that refuses the connection.
+- Every socket POST from the plugin has a 3 s timeout. A connection error or a timeout marks
+  the bridge down and stops it. An HTTP error answer skips that snapshot only.
 
 ### Security
 
@@ -157,8 +171,11 @@ and model-written text in agent labels.
 - **The secret never goes on a command line.** The plugin gives it to the bridge on standard
   input (spawn `input`), because other local users can read process arguments.
 - **Pairing.** The page URL carries a one-time pairing code in the fragment (`#pair=…`), which
-  never goes to a server or to history. The page posts the code to `/pair` and gets a read
-  ticket. The code works once and only for 60 s. The page removes the fragment with
+  never goes to a server or to history. The code never goes on a command line: the opener
+  gets the path of a private redirect file (mode 0600, in the 0700 socket folder, deleted
+  after 30 s). The demo page gets no code. The page posts the code to `/pair` and gets a read
+  ticket. The code works once and only for 60 s. A network failure of that POST is retried
+  while the code is younger than 60 s. The page removes the fragment with
   `history.replaceState` and keeps the ticket in `sessionStorage`. A ticket is
   `nonce.HMAC(secret, nonce)`, one for each pairing. The plugin keeps the secret in
   `$.state`, so a reconnect after a bridge restart on the same port still works. When the
@@ -167,7 +184,7 @@ and model-written text in agent labels.
   `timingSafeEqual`.
 - Every TCP request must have `Host: 127.0.0.1:<port>` or `localhost:<port>`. A request with
   an `Origin` other than the page's own is refused. No CORS headers.
-- Headers: `Content-Security-Policy: default-src 'self'; connect-src 'self'; script-src 'self'`,
+- Headers: `Content-Security-Policy: default-src 'self'; connect-src 'self'; script-src 'self'; frame-ancestors 'none'`,
   `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`, `Cache-Control: no-store`.
 - Static files come from a fixed in-memory map of `web/dist`, so no path reaches the disk.
 - A POST body is at most 256 KB.
@@ -248,7 +265,8 @@ Each channel carries one reading.
   with model id, effort, tokens / window and %, age, status and label. Rows work with keyboard
   and touch, and a row selects its body. The camera then follows the body.
 - **The key** explains the surface types, the gauge ring and the ticks.
-- **Motion:** flashes are at most 3 a second. With `prefers-reduced-motion`, there are no
+- **Motion:** flashes are at most 3 a second. Lightning keeps one of the 3 free for the done
+  and failed bursts. With `prefers-reduced-motion`, there are no
   flashes, orbits run at a quarter of the speed, and the camera does not fly.
 - When `depthLimit` is 1, the key says that nested agents are off, so no moons appear.
 
@@ -329,8 +347,8 @@ Unit tests prove:
 ## Rendering
 
 - three.js (a pinned version) with `WebGLRenderer`, ACES tone mapping, and an
-  `EffectComposer` with `UnrealBloomPass` and `OutputPass`. Bloom uses a threshold that only
-  the sun passes. Check tone mapping and anti-aliasing with the composer on.
+  `EffectComposer` with `UnrealBloomPass` and `OutputPass`. Bloom uses a threshold (1.2) that
+  only the sun and the short done and failed bursts pass. Check tone mapping and anti-aliasing with the composer on.
 - **The sun:** granulation (animated 3D noise), limb darkening, a corona sprite and flares.
 - **Planets:** one planet shader with parameters (family presets), compiled at load. The base
   surface is baked once to a cube render target for each planet. A separate cloud sphere uses
@@ -353,8 +371,9 @@ Unit tests prove:
 
 ## Testing and checks
 
-- `vitest` for `web/src/sim/` and for the plugin's pure mapping functions.
-- `claude plugin test` for the plugin's hooks, and `claude plugin validate`.
+- `vitest` for `web/src/sim/` and the page.
+- `claude plugin test` for the plugin's hooks and its pure mapping functions, and
+  `claude plugin validate`.
 - `tsc --noEmit` for the page and the plugin.
 - A bridge test (Node's test runner): pairing, Host and Origin checks, the socket write path,
   the body limit, last snapshot on connect, and exit after 30 s.
@@ -382,7 +401,7 @@ Unit tests prove:
 
 ## Calls made by the author (open to change)
 
-- Name: Agent Orrery; folder `~/code/agent-orrery`; MIT license.
+- Name: Agent Orrery; folder `agent-orrery`; MIT license.
 - A browser page, not the pane, for version 1.
 - Hierarchical Kepler orbits with separate display and dynamical masses, not free N-body.
 - Three departures from physics: one clock for each level, a period floor, and a visible

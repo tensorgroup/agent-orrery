@@ -61,15 +61,22 @@ const STATUS: Record<Exclude<EngineStatus, 'waiting'>, Status> = {
   killed: 'stopped',
 }
 
-/** Map one engine status. A waiting agent with any running descendant is waiting-children. */
-export function mapStatus(a: EngineAgent, all: EngineAgent[]): Status {
+/**
+ * Map one engine status. A waiting agent with any running descendant is waiting-children.
+ * `parentOf` gives the parent each row is shown under. The default is the raw `parentId`.
+ */
+export function mapStatus(
+  a: EngineAgent,
+  all: EngineAgent[],
+  parentOf: (c: EngineAgent) => string | null = c => c.parentId ?? null,
+): Status {
   if (a.status !== 'waiting') return STATUS[a.status] ?? 'idle'
   const seen = new Set<string>([a.id])
   const queue = [a.id]
   while (queue.length > 0) {
     const id = queue.shift()
     for (const c of all) {
-      if (c.parentId !== id || seen.has(c.id)) continue
+      if (parentOf(c) !== id || seen.has(c.id)) continue
       if (c.status === 'running') return 'waiting-children'
       seen.add(c.id)
       queue.push(c.id)
@@ -109,6 +116,11 @@ export function buildSnapshot(
   const excess = Object.keys(parentOf).length - PARENT_CAP
   if (excess > 0) for (const id of Object.keys(parentOf).slice(0, excess)) delete parentOf[id]
 
+  // An ended agent stays for 10 s after endedAt, also when the engine still lists it.
+  const endedAt: Record<string, number> = {}
+  for (const a of agents) if (ENDED.has(a.status)) endedAt[a.id] = tracker.endedAt[a.id] ?? now
+  const shown = agents.filter(a => !(a.id in endedAt && now - (endedAt[a.id] as number) >= KEEP_MS))
+
   // Ended agents that the engine dropped stay for 10 s after endedAt.
   const live = new Set(agents.map(a => a.id))
   const kept: AgentRow[] = []
@@ -116,7 +128,7 @@ export function buildSnapshot(
     if (live.has(id) || row.endedAt === null || now - row.endedAt >= KEEP_MS) continue
     kept.push(row)
   }
-  const listed = new Set<string>([...live, ...kept.map(r => r.id)])
+  const listed = new Set<string>([...shown.map(a => a.id), ...kept.map(r => r.id)])
 
   // The nearest listed ancestor, else main.
   const parentFor = (id: string, start: string | null): string => {
@@ -130,13 +142,13 @@ export function buildSnapshot(
     return 'main'
   }
 
-  const endedAt: Record<string, number> = {}
-  const rows: AgentRow[] = agents.map(a => {
+  // The status walk uses the parents the rows are shown under.
+  const resolved = new Map(shown.map(a => [a.id, parentFor(a.id, a.parentId ?? null)]))
+  const rows: AgentRow[] = shown.map(a => {
     const ended = ENDED.has(a.status)
-    if (ended) endedAt[a.id] = tracker.endedAt[a.id] ?? now
     return {
       id: a.id,
-      parentId: parentFor(a.id, a.parentId ?? null),
+      parentId: resolved.get(a.id) as string,
       name: nameOf(a),
       label: oneLine(a.label, LABEL_MAX),
       model: a.model || a.lastRequest?.model || null,
@@ -145,7 +157,7 @@ export function buildSnapshot(
       window: a.contextWindowSize ?? null,
       start: a.startTime,
       endedAt: ended ? (endedAt[a.id] as number) : null,
-      status: mapStatus(a, agents),
+      status: mapStatus(a, shown, c => resolved.get(c.id) ?? null),
     }
   })
   // A kept row re-attaches to its nearest listed ancestor, as the live rows do.

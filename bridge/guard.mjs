@@ -1,7 +1,7 @@
 // Request checks for the bridge: Host, Origin, headers and body size.
 
 export const SECURITY_HEADERS = Object.freeze({
-  'Content-Security-Policy': "default-src 'self'; connect-src 'self'; script-src 'self'",
+  'Content-Security-Policy': "default-src 'self'; connect-src 'self'; script-src 'self'; frame-ancestors 'none'",
   'X-Content-Type-Options': 'nosniff',
   'Referrer-Policy': 'no-referrer',
   'Cache-Control': 'no-store',

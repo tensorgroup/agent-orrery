@@ -11,6 +11,7 @@ uniform int uCyclones;
 uniform vec4 uCyc[4]; // object-space center (xyz) and twist (w, sign is the turn direction)
 uniform vec4 uBolt; // object-space flash center (xyz) and strength 0..1 (w)
 uniform float uAmbient;
+uniform float uDim; // 1 is normal; waiting and idle make it smaller
 varying vec3 vObj;
 varying vec3 vWorld;
 varying vec3 vNormal;
@@ -75,5 +76,5 @@ void main() {
     col += vec3(0.8, 0.86, 1.0) * flash;
     alpha = max(alpha, flash);
   }
-  gl_FragColor = vec4(min(col, vec3(0.95)), clamp(alpha, 0.0, 1.0));
+  gl_FragColor = vec4(min(col, vec3(0.95)) * clamp(uDim, 0.0, 1.0), clamp(alpha, 0.0, 1.0));
 }
