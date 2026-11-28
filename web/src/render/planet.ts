@@ -13,6 +13,7 @@ import cloudsFrag from './glsl/clouds.frag.glsl?raw'
 import eclipse from './glsl/eclipse.glsl?raw'
 import noise from './glsl/noise.glsl?raw'
 import surfaceFrag from './glsl/planet-surface.frag.glsl?raw'
+import { fadeScale, statusLook, type FlashPolicy } from './status'
 import { PLANET_PRESETS, WEATHER, effortLevel, familyOf, octavesFor, type Family } from './presets'
 
 /** The bake vertex shader: the box position is the direction. */
@@ -46,6 +47,7 @@ const litFrag = /* glsl */ `
   uniform vec3 uGlow;
   uniform float uAmbient;
   uniform float uTime;
+  uniform float uDim;
   varying vec3 vObj;
   varying vec3 vWorld;
   varying vec3 vNormal;
@@ -68,7 +70,7 @@ const litFrag = /* glsl */ `
     float night = 1.0 - smoothstep(-0.15, 0.2, ndl * sh);
     float pulse = 0.85 + 0.15 * sin(uTime * 0.8);
     col += uGlow * mask * (0.3 + 0.7 * night) * pulse;
-    gl_FragColor = vec4(clamp(col, 0.0, 1.0), 1.0);
+    gl_FragColor = vec4(clamp(col * uDim, 0.0, 1.0), 1.0);
   }
 `
 
@@ -86,7 +88,6 @@ type Kit = {
   atmo: THREE.ShaderMaterial
   /** The sun, shared by all planet materials: xyz drawn center, w radius. */
   sun: { value: THREE.Vector4 }
-  reducedMotion: boolean
 }
 
 const kits = new WeakMap<THREE.WebGLRenderer, Kit>()
@@ -124,6 +125,7 @@ function makeKit(renderer: THREE.WebGLRenderer, scene: THREE.Scene): Kit {
       uGlow: { value: new THREE.Color(0, 0, 0) },
       uAmbient: { value: R.PLANET_AMBIENT },
       uTime: { value: 0 },
+      uDim: { value: 1 },
     },
     toneMapped: false,
   })
@@ -175,8 +177,7 @@ function makeKit(renderer: THREE.WebGLRenderer, scene: THREE.Scene): Kit {
   rt.dispose()
   box.dispose()
 
-  const reducedMotion = typeof window !== 'undefined' && window.matchMedia?.('(prefers-reduced-motion: reduce)').matches === true
-  return { geo, bakeMat, lit, clouds, atmo, sun: { value: new THREE.Vector4() }, reducedMotion }
+  return { geo, bakeMat, lit, clouds, atmo, sun: { value: new THREE.Vector4() } }
 }
 
 /**
@@ -218,7 +219,7 @@ function cloneFor<T extends THREE.ShaderMaterial>(tpl: T, kit: Kit): T {
 const tmp = new THREE.Vector3()
 const inv = new THREE.Matrix4()
 
-export function createPlanet(stage: PlanetStage, body: Body): PlanetView {
+export function createPlanet(stage: PlanetStage, body: Body, policy: FlashPolicy): PlanetView {
   const kit = planetKit(stage.renderer, stage.scene)
   const family = familyOf(body.row.model)
   const pre = PLANET_PRESETS[family]
@@ -256,6 +257,13 @@ export function createPlanet(stage: PlanetStage, body: Body): PlanetView {
     c.set(s * Math.cos(a), y, s * Math.sin(a), twist)
   })
   const bolt = clouds.uniforms.uBolt!.value as THREE.Vector4
+  // The status look eases in. The cloud clock runs at the cloud speed, so a change never jumps.
+  let dim = 0
+  let speed = 1
+  let cloudT = 0
+  let lastT = Number.NaN
+  let boltSlot = Number.NaN
+  let boltOn = false
 
   const object = new THREE.Group()
   object.name = `planet ${body.id}`
@@ -289,7 +297,22 @@ export function createPlanet(stage: PlanetStage, body: Body): PlanetView {
 
       const w = WEATHER[effortLevel(b.row.effort)]
       const cu = clouds.uniforms
-      cu.uTime!.value = t
+      const first = Number.isNaN(lastT)
+      const dt = first ? 0 : Math.min(Math.max(t - lastT, 0), 0.25)
+      lastT = t
+      const look = statusLook(b.row.status)
+      const ease = 1 - Math.exp(-4 * dt)
+      if (first) {
+        // The first update starts at the target, so a waiting body never flashes bright.
+        dim = look.dim
+        speed = look.cloudSpeed
+      } else {
+        dim += (look.dim - dim) * ease
+        speed += (look.cloudSpeed - speed) * ease
+      }
+      cloudT += dt * speed
+      lit.uniforms.uDim!.value = 1 - dim
+      cu.uTime!.value = cloudT
       cu.uOct!.value = octavesFor(pixelRadius)
       cu.uCoverage!.value = w.coverage
       cu.uFlow!.value = w.flowSpeed
@@ -301,9 +324,15 @@ export function createPlanet(stage: PlanetStage, body: Body): PlanetView {
       // Lightning: one flash slot each 1 / LIGHTNING_RATE s, so flashes stay under 3 a second.
       // A flash falls on the night side. No flashes with reduced motion.
       bolt.w = 0
-      if (w.lightning && !kit.reducedMotion) {
+      // The scene-wide gate also counts the done and failed bursts, so the total stays at 3 a second.
+      // The gate is asked once for each slot.
+      if (w.lightning && policy.flashes) {
         const slot = Math.floor(t * R.LIGHTNING_RATE)
-        if (hash01(b.id, `bolt${slot}`) < R.LIGHTNING_CHANCE) {
+        if (slot !== boltSlot) {
+          boltSlot = slot
+          boltOn = hash01(b.id, `bolt${slot}`) < R.LIGHTNING_CHANCE && policy.gate.allow(performance.now())
+        }
+        if (boltOn) {
           const f = 1 - (t * R.LIGHTNING_RATE - slot)
           object.updateMatrixWorld(true)
           const sun = kit.sun.value
@@ -375,7 +404,7 @@ export const isPlanetBody = (b: Body): boolean => b.level === 1 && !isSunBody(b)
  * All planets. Call it at load, after the sun light is in the scene: it compiles the planet programs.
  * A new planet waits in the bake queue. Until its bake runs, it has no view.
  */
-export function createPlanets(stage: PlanetStage, bakes: BakeQueue): PlanetsView {
+export function createPlanets(stage: PlanetStage, bakes: BakeQueue, policy: FlashPolicy): PlanetsView {
   planetKit(stage.renderer, stage.scene)
   const views = new Map<string, PlanetView>()
   const key = (id: string) => `planet ${id}`
@@ -405,7 +434,7 @@ export function createPlanets(stage: PlanetStage, bakes: BakeQueue): PlanetsView
           const id = b.id
           bakes.request(key(id), () => {
             const now = w.bodies.get(id)
-            if (wanted(now) && !views.has(id)) views.set(id, createPlanet(stage, now))
+            if (wanted(now) && !views.has(id)) views.set(id, createPlanet(stage, now, policy))
           })
           continue
         }
@@ -413,7 +442,7 @@ export function createPlanets(stage: PlanetStage, bakes: BakeQueue): PlanetsView
         v.object.visible = b.r.x > 0 && p !== undefined
         if (!v.object.visible) continue
         v.object.position.copy(p!)
-        v.object.scale.setScalar(b.r.x)
+        v.object.scale.setScalar(b.r.x * fadeScale(b))
         v.update(b, w.t, drawnOccluders(w, b.id, pos), pixelRadius(stage, p!, b.r.x))
       }
     },

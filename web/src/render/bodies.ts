@@ -3,6 +3,7 @@ import * as THREE from 'three'
 import { C } from '../sim/constants'
 import { wobbleOffset, type Body, type Tree, type World } from '../sim/system'
 import { R } from './constants'
+import { fadeScale } from './status'
 
 /** The sun is the body with no parent row. */
 export const isSunBody = (b: Body): boolean => b.row.parentId === null
@@ -70,7 +71,7 @@ export function createBodies(stage: ViewStage, keep: (b: Body) => boolean = () =
         v.mesh.visible = b.r.x > 0 && p !== undefined
         if (!v.mesh.visible) continue
         v.mesh.position.copy(p!)
-        v.mesh.scale.setScalar(b.r.x)
+        v.mesh.scale.setScalar(b.r.x * fadeScale(b))
       }
     },
     dispose() {

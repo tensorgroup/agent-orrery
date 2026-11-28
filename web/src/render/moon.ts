@@ -21,6 +21,7 @@ import {
   type PlanetStage,
   type Sphere,
 } from './planet'
+import { fadeScale, statusLook } from './status'
 import { MOON_PRESETS, familyOf, type Family } from './presets'
 
 // The lit moon. The baked alpha is the height. Central differences of the height along two
@@ -34,6 +35,7 @@ const litFrag = /* glsl */ `
   uniform float uRelief;
   uniform float uSpec;
   uniform float uAmbient;
+  uniform float uDim;
   uniform int uMarch;
   varying vec3 vObj;
   varying vec3 vWorld;
@@ -92,7 +94,7 @@ const litFrag = /* glsl */ `
     vec3 H = unit(L + V); // 0 when the eye is opposite the sun, so unit() guards the length
     float spec = pow(max(dot(n, H), 0.0), 40.0) * uSpec * smoothstep(0.0, 0.1, diff);
     vec3 col = albedo * (diff * sh + uAmbient) + vec3(spec * sh);
-    gl_FragColor = vec4(clamp(col, 0.0, 1.0), 1.0);
+    gl_FragColor = vec4(clamp(col * uDim, 0.0, 1.0), 1.0);
   }
 `
 
@@ -133,6 +135,7 @@ function makeKit(renderer: THREE.WebGLRenderer, scene: THREE.Scene): Kit {
       uSpec: { value: 0 },
       uAmbient: { value: R.PLANET_AMBIENT },
       uMarch: { value: 0 },
+      uDim: { value: 1 },
     },
     toneMapped: false,
   })
@@ -210,6 +213,9 @@ export function createMoon(stage: PlanetStage, body: Body): MoonView {
   lit.uniforms.uSpec!.value = pre.spec
   const occ = lit.uniforms.uOcc!.value as THREE.Vector4[]
   const rot = lit.uniforms.uRot!.value as THREE.Matrix3
+  let dim = 0
+  let lastT = Number.NaN
+  let lastT0 = Number.NaN // NaN until the first update
 
   const object = new THREE.Mesh(kit.geo, lit)
   object.name = `moon ${body.id}`
@@ -221,7 +227,14 @@ export function createMoon(stage: PlanetStage, body: Body): MoonView {
   return {
     family,
     object,
-    update(_b, _t, occluders, px) {
+    update(b, t, occluders, px) {
+      const dt = Number.isNaN(lastT) ? 0 : Math.min(Math.max(t - lastT, 0), 0.25)
+      lastT = t
+      const target = statusLook(b.row.status).dim
+      if (Number.isNaN(lastT0)) dim = target
+      else dim += (target - dim) * (1 - Math.exp(-4 * dt))
+      lastT0 = t
+      lit.uniforms.uDim!.value = 1 - dim
       rot.setFromMatrix4(rot4.makeRotationFromQuaternion(object.quaternion))
       const n = Math.min(occluders.length, R.MAX_OCCLUDERS)
       for (let i = 0; i < n; i++) occ[i]!.set(occluders[i]!.p.x, occluders[i]!.p.y, occluders[i]!.p.z, occluders[i]!.r)
@@ -300,7 +313,7 @@ export function createMoons(stage: PlanetStage, bakes: BakeQueue): MoonsView {
         v.object.visible = b.r.x > 0 && p !== undefined
         if (!v.object.visible) continue
         v.object.position.copy(p!)
-        v.object.scale.setScalar(b.r.x)
+        v.object.scale.setScalar(b.r.x * fadeScale(b))
         faceParent(v.object, p!, b.parentId === null ? undefined : pos.get(b.parentId))
         v.update(b, w.t, drawnOccluders(w, b.id, pos), pixelRadius(stage, p!, b.r.x))
       }

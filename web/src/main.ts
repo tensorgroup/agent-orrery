@@ -6,16 +6,22 @@ import { connectLive, type ConnState, type Source } from './data/live'
 import { createBakeQueue } from './render/bake-queue'
 import { createBodies, drawPositions, isSunBody } from './render/bodies'
 import { R } from './render/constants'
+import { createGauges, cssPxPerUnit } from './render/gauge'
+import { createLabels } from './render/labels'
 import { adaptPixelRatio, startLoop, type PixelState } from './render/loop'
 import { pickBody } from './render/pick'
 import { createMoons } from './render/moon'
 import { createPlanets } from './render/planet'
 import { createStage, type Stage } from './render/scene'
+import { createBurstGate, createStatusFx } from './render/status'
 import { createSky } from './render/sky'
 import { createSun } from './render/sun'
+import { createTrails } from './render/trail'
 import { applySnapshot, buildTree, createWorld, stepWorld, type Body, type World } from './sim/system'
 import { renderControls } from './ui/controls'
 import { renderHeader } from './ui/header'
+import { renderKey } from './ui/key'
+import { motionPrefs } from './ui/motion'
 import { renderTree } from './ui/tree'
 
 const STATUS_TEXT: Record<ConnState, string> = {
@@ -32,6 +38,9 @@ const tree = document.getElementById('tree')!
 const statusLine = document.getElementById('status')!
 const stageEl = document.getElementById('stage')!
 const controlsEl = document.getElementById('controls')!
+const keyEl = document.getElementById('key')!
+const motion = motionPrefs((q) => window.matchMedia(q))
+let keyDepth: number | null | undefined
 
 // URL parameters. ?demo=1 and load=<n> need no pairing.
 const params = new URLSearchParams(window.location.search)
@@ -71,6 +80,10 @@ let noGl = false
 function draw(): void {
   renderHeader(header, snap, conn, now())
   renderTree(tree, snap, selected, select)
+  if (snap.session.depthLimit !== keyDepth) {
+    keyDepth = snap.session.depthLimit
+    renderKey(keyEl, keyDepth)
+  }
   statusLine.textContent = noGl ? 'This browser cannot show WebGL. The agent tree still works.' : STATUS_TEXT[conn]
 }
 
@@ -168,8 +181,15 @@ if (stage) {
   // Planets and moons get family surfaces. One queue does their bakes, one bake per frame.
   // A body shows a grey sphere until its bake is ready.
   const bakes = createBakeQueue()
-  const planets = createPlanets(st, bakes)
+  // One flash gate for the whole scene: lightning, done and failed bursts share it.
+  const flash = { flashes: motion.flashes, gate: createBurstGate() }
+  const planets = createPlanets(st, bakes, flash)
   const moons = createMoons(st, bakes)
+  const gauges = createGauges(st)
+  const trails = createTrails(st.scene)
+  const labels = createLabels(st)
+  const fx = createStatusFx(st.scene, flash)
+  st.setCameraFly(motion.cameraFly)
   const bodies = createBodies(st, (b) => !planets.has(b.id) && !moons.has(b.id))
   let pos = new Map<string, Vector3>()
 
@@ -185,8 +205,12 @@ if (stage) {
   })
 
   // The fit radius changes slowly, so set it each second. The first call snaps the camera.
-  st.fitTo(systemRadius(world))
-  window.setInterval(() => st.fitTo(systemRadius(world)), 1000)
+  let fitR = systemRadius(world)
+  st.fitTo(fitR)
+  window.setInterval(() => {
+    fitR = systemRadius(world)
+    st.fitTo(fitR)
+  }, 1000)
 
   // A click (not a drag) picks the nearest body under the pointer.
   let down: { x: number; y: number } | null = null
@@ -203,12 +227,26 @@ if (stage) {
     if (id !== null) select(id)
   })
 
+  // The body under the pointer shows its label. Check it only after the pointer moved.
+  let pointer: { x: number; y: number } | null = null
+  let hovered: string | null = null
+  let hoverDirty = false
+  canvas.addEventListener('pointermove', (e) => {
+    const rect = canvas.getBoundingClientRect()
+    pointer = { x: ((e.clientX - rect.left) / rect.width) * 2 - 1, y: -((e.clientY - rect.top) / rect.height) * 2 + 1 }
+    hoverDirty = true
+  })
+  canvas.addEventListener('pointerleave', () => {
+    pointer = null
+    hovered = null
+  })
+
   const pxMax = Math.min(window.devicePixelRatio || 1, R.PIXEL_RATIO_MAX)
   let px: PixelState = { ratio: pxMax, frames: [], stableSince: performance.now() }
 
   // Each frame: step the simulation, then draw it. A fixed clock moves with these frame times.
   startLoop((dt) => {
-    stepWorld(world, dt, speed)
+    stepWorld(world, dt, speed * motion.orbitSpeed)
     if (fixedClock) advanceClock(dt * 1000)
     pos = drawPositions(world, buildTree(world))
     // Bake first, then sync the views, then the grey spheres. So a new view replaces its
@@ -238,6 +276,23 @@ if (stage) {
       selected = null
       draw()
     })
+    // The reading layer uses the camera of this frame.
+    if (hoverDirty) {
+      hoverDirty = false
+      hovered = pointer ? pickBody(st, world, pointer.x, pointer.y) : null
+    }
+    gauges.sync(world, pos)
+    trails.sync(world, pos, now())
+    fx.sync(world, pos, performance.now())
+    labels.sync(world, pos, now(), {
+      selected,
+      hovered,
+      // Moon labels show when the camera follows a body, or when it is closer than the fit radius.
+      zoomNear: st.followed() !== null || st.camera.position.distanceTo(st.controls.target) < fitR,
+      size: { w: stageEl.clientWidth, h: stageEl.clientHeight },
+      pxPerUnit: (p) => cssPxPerUnit(st, p),
+      ringPx: gauges.ringPx,
+    })
     st.render()
     px = adaptPixelRatio(px, dt * 1000, performance.now(), pxMax)
     st.setPixelRatio(px.ratio)
@@ -245,7 +300,7 @@ if (stage) {
 } else {
   // No renderer: the simulation still steps, so the fixed clock still moves.
   startLoop((dt) => {
-    stepWorld(world, dt, speed)
+    stepWorld(world, dt, speed * motion.orbitSpeed)
     if (fixedClock) advanceClock(dt * 1000)
   })
 }

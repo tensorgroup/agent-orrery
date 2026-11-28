@@ -32,6 +32,8 @@ export type Stage = {
   /** Keep the controls target on this body. null returns to fit. */
   follow(id: string | null): void
   followed(): string | null
+  /** false: follow and fit jump to their place and do not fly. For reduced motion. */
+  setCameraFly(fly: boolean): void
   /** Move the camera for this frame. onFollowEnd runs when a followed body ends or is lost. */
   update(dt: number, locate: Locate, onFollowEnd?: () => void): void
   render(): void
@@ -83,6 +85,7 @@ export function createStage(canvas: HTMLCanvasElement): Stage {
   const tmp = new THREE.Vector3()
   const prevTarget = new THREE.Vector3()
   const sph = new THREE.Spherical()
+  let cameraFly = true
   let restoreTilt = false // "Fit" brings the camera back to R.FIT_ELEVATION
 
   // The user moves the camera: stop fit and the follow zoom until "Fit".
@@ -210,8 +213,11 @@ export function createStage(canvas: HTMLCanvasElement): Stage {
       followOffset.set(Number.NaN, 0, 0) // set on the next update
     },
     followed: () => followId,
+    setCameraFly(fly) {
+      cameraFly = fly
+    },
     update(dt, locate, onFollowEnd) {
-      const k = 1 - Math.exp(-R.CAMERA_RATE * Math.max(0, dt))
+      const k = cameraFly ? 1 - Math.exp(-R.CAMERA_RATE * Math.max(0, dt)) : 1
       prevTarget.copy(controls.target)
       if (followId !== null) {
         const at = locate(followId)

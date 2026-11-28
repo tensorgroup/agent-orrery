@@ -57,6 +57,18 @@ export const R = {
   MOON_SEGMENTS: [48, 32] as const,
   MOON_MARCH_MIN_PX: 12, // the horizon shadow march runs only on a moon at least this large on screen
 
+  // Reading layer: gauge rings, trails, labels.
+  GAUGE_SCALE: 1.25, // ring radius in body radii
+  GAUGE_MIN_PX: 11, // the ring never gets smaller than this on screen, so a tiny body stays readable
+  GAUGE_PAD_PX: 12, // room for the ticks around the ring
+  GAUGE_COLOR: [0.55, 0.82, 1.0] as const, // all gauge colors stay below the bloom threshold
+  GAUGE_HOT: [1.0, 0.7, 0.3] as const,
+  TRAIL_SEGMENTS: 56,
+  TRAIL_COLOR: [0.6, 0.78, 1.0] as const,
+  TRAIL_GAIN: 1.0, // peak trail brightness, below the bloom threshold
+  LABEL_GAP_PX: 8, // space between the ring and its label
+  LABEL_HALF_H_PX: 15,
+
   // Placeholder bodies.
   GREY: 0x8a8f99,
 }
