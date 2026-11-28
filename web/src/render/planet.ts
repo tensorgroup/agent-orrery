@@ -4,6 +4,7 @@ import * as THREE from 'three'
 import { hash01 } from '../sim/hash'
 import type { Body, World } from '../sim/system'
 import { bakeSurface, type Bake } from './bake'
+import type { BakeQueue } from './bake-queue'
 import { isSunBody, type ViewStage } from './bodies'
 import { R } from './constants'
 import { pickOccluders } from './eclipse'
@@ -14,7 +15,8 @@ import noise from './glsl/noise.glsl?raw'
 import surfaceFrag from './glsl/planet-surface.frag.glsl?raw'
 import { PLANET_PRESETS, WEATHER, effortLevel, familyOf, octavesFor, type Family } from './presets'
 
-const bakeVert = /* glsl */ `
+/** The bake vertex shader: the box position is the direction. */
+export const bakeVert = /* glsl */ `
   varying vec3 vDir;
   void main() {
     vDir = position;
@@ -22,7 +24,8 @@ const bakeVert = /* glsl */ `
   }
 `
 
-const bodyVert = /* glsl */ `
+/** The body vertex shader: object position, world position and world normal. */
+export const bodyVert = /* glsl */ `
   varying vec3 vObj;
   varying vec3 vWorld;
   varying vec3 vNormal;
@@ -88,7 +91,8 @@ type Kit = {
 
 const kits = new WeakMap<THREE.WebGLRenderer, Kit>()
 
-const shadowUniforms = () => ({
+/** The eclipse uniforms of glsl/eclipse.glsl. */
+export const shadowUniforms = () => ({
   uOcc: { value: Array.from({ length: R.MAX_OCCLUDERS }, () => new THREE.Vector4()) },
   uOccN: { value: 0 },
   uSun: { value: new THREE.Vector4() },
@@ -255,6 +259,7 @@ export function createPlanet(stage: PlanetStage, body: Body): PlanetView {
 
   const object = new THREE.Group()
   object.name = `planet ${body.id}`
+  object.visible = false // sync shows it at its drawn position
   const tilt = new THREE.Group()
   const spin = new THREE.Group()
   const surface = new THREE.Mesh(kit.geo, lit)
@@ -326,70 +331,97 @@ export function createPlanet(stage: PlanetStage, body: Body): PlanetView {
 
 export type PlanetsView = {
   sync(w: World, pos: ReadonlyMap<string, THREE.Vector3>): void
+  /** True when the body has a planet view. A body with no view yet shows a grey sphere. */
+  has(id: string): boolean
   dispose(): void
+}
+
+/** Set the shared sun uniform: xyz drawn center, w radius. No sun gives radius 0. */
+export function setSunUniform(sun: { value: THREE.Vector4 }, w: World, pos: ReadonlyMap<string, THREE.Vector3>): void {
+  let r = 0
+  let x = 0, y = 0, z = 0
+  for (const b of w.bodies.values()) {
+    if (!isSunBody(b) || b.phase === 'gone') continue
+    r = b.r.x
+    const p = pos.get(b.id)
+    if (p) ({ x, y, z } = p)
+  }
+  sun.value.set(x, y, z, r)
+}
+
+/** The drawn occluder spheres of a body, nearest first, at most MAX_OCCLUDERS. */
+export function drawnOccluders(w: World, id: string, pos: ReadonlyMap<string, THREE.Vector3>): Sphere[] {
+  const occ: Sphere[] = []
+  for (const o of pickOccluders(w, id, R.MAX_OCCLUDERS)) {
+    const op = pos.get(o.id)
+    if (op) occ.push({ p: op, r: o.r.x })
+  }
+  return occ
+}
+
+/** The radius on screen, in pixels, of a sphere at p with radius r. */
+export function pixelRadius(stage: PlanetStage, p: THREE.Vector3, r: number): number {
+  const cam = stage.camera
+  const halfH = stage.renderer.domElement.height / 2
+  const tanHalf = Math.tan(THREE.MathUtils.degToRad(cam.fov / 2))
+  const dist = Math.max(cam.position.distanceTo(p), 1e-6)
+  return (r / (dist * tanHalf)) * halfH
 }
 
 /** A body is a planet when it is at level 1. Moons (level 2 and more) are not planets. */
 export const isPlanetBody = (b: Body): boolean => b.level === 1 && !isSunBody(b)
 
-/** All planets. Call it at load, after the sun light is in the scene: it compiles the planet programs. */
-export function createPlanets(stage: PlanetStage): PlanetsView {
+/**
+ * All planets. Call it at load, after the sun light is in the scene: it compiles the planet programs.
+ * A new planet waits in the bake queue. Until its bake runs, it has no view.
+ */
+export function createPlanets(stage: PlanetStage, bakes: BakeQueue): PlanetsView {
   planetKit(stage.renderer, stage.scene)
   const views = new Map<string, PlanetView>()
-  const sunAt = new THREE.Vector3()
+  const key = (id: string) => `planet ${id}`
+  const live = (b: Body): boolean => b.phase !== 'gone' && isPlanetBody(b)
+  const wanted = (b: Body | undefined): b is Body => b !== undefined && live(b)
 
   return {
     sync(w, pos) {
       for (const [id, v] of views) {
         const b = w.bodies.get(id)
         // A gone body, a body that is no longer a planet, or a new family: drop the view.
-        if (!b || b.phase === 'gone' || !isPlanetBody(b) || familyOf(b.row.model) !== v.family) {
+        if (!wanted(b) || familyOf(b.row.model) !== v.family) {
           v.dispose()
           views.delete(id)
         }
       }
-      let sunR = 0
-      sunAt.set(0, 0, 0)
-      for (const b of w.bodies.values()) {
-        if (!isSunBody(b) || b.phase === 'gone') continue
-        sunR = b.r.x
-        const p = pos.get(b.id)
-        if (p) sunAt.copy(p)
-      }
-      kit().sun.value.set(sunAt.x, sunAt.y, sunAt.z, sunR)
+      setSunUniform(planetKit(stage.renderer, stage.scene).sun, w, pos)
 
-      const cam = stage.camera
-      const halfH = stage.renderer.domElement.height / 2
-      const tanHalf = Math.tan(THREE.MathUtils.degToRad(cam.fov / 2))
       for (const b of w.bodies.values()) {
-        if (!isPlanetBody(b) || b.phase === 'gone') continue
-        let v = views.get(b.id)
+        if (!live(b)) {
+          bakes.cancel(key(b.id))
+          continue
+        }
+        const v = views.get(b.id)
         if (!v) {
-          v = createPlanet(stage, b)
-          views.set(b.id, v)
+          // The job reads the body again when it runs, so it bakes the family of that time.
+          const id = b.id
+          bakes.request(key(id), () => {
+            const now = w.bodies.get(id)
+            if (wanted(now) && !views.has(id)) views.set(id, createPlanet(stage, now))
+          })
+          continue
         }
         const p = pos.get(b.id)
         v.object.visible = b.r.x > 0 && p !== undefined
         if (!v.object.visible) continue
         v.object.position.copy(p!)
         v.object.scale.setScalar(b.r.x)
-        const occ: Sphere[] = []
-        for (const o of pickOccluders(w, b.id, R.MAX_OCCLUDERS)) {
-          const op = pos.get(o.id)
-          if (op) occ.push({ p: op, r: o.r.x })
-        }
-        const dist = Math.max(cam.position.distanceTo(p!), 1e-6)
-        v.update(b, w.t, occ, (b.r.x / (dist * tanHalf)) * halfH)
+        v.update(b, w.t, drawnOccluders(w, b.id, pos), pixelRadius(stage, p!, b.r.x))
       }
     },
+    has: (id) => views.has(id),
     dispose() {
       for (const v of views.values()) v.dispose()
       views.clear()
       disposeKit(stage.renderer)
     },
-  }
-
-  function kit(): Kit {
-    return planetKit(stage.renderer, stage.scene)
   }
 }

@@ -52,6 +52,11 @@ export const R = {
   LIGHTNING_CHANCE: 0.5, // part of the slots that flash
   CYCLONE_TWIST: [0.8, 1.4] as const, // twist range of one cyclone
 
+  // Moons.
+  MOON_BAKE_SIZE: 256, // cube face size of the baked terrain (half float: color and height)
+  MOON_SEGMENTS: [48, 32] as const,
+  MOON_MARCH_MIN_PX: 12, // the horizon shadow march runs only on a moon at least this large on screen
+
   // Placeholder bodies.
   GREY: 0x8a8f99,
 }

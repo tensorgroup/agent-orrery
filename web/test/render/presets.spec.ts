@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { WEATHER, effortLevel, familyOf, octavesFor } from '../../src/render/presets'
+import { MOON_PRESETS, WEATHER, effortLevel, familyOf, octavesFor, type Family } from '../../src/render/presets'
 
 describe('familyOf', () => {
   it('maps model ids to families by substring', () => {
@@ -56,5 +56,27 @@ describe('octavesFor', () => {
     expect(octavesFor(63.9)).toBe(4)
     expect(octavesFor(64)).toBe(6)
     expect(octavesFor(2000)).toBe(6)
+  })
+})
+
+describe('MOON_PRESETS', () => {
+  it('MOON_PRESETS has a distinct terrain for every family', () => {
+    const want: Record<Family, string> = {
+      haiku: 'ice', sonnet: 'regolith', opus: 'basalt', fable: 'glassy', other: 'rust',
+    }
+    const fams = Object.keys(want) as Family[]
+    expect(Object.keys(MOON_PRESETS).sort()).toEqual([...fams].sort())
+    for (const f of fams) expect(MOON_PRESETS[f].terrain).toBe(want[f])
+    // The look differs too, not only the name: no two families share a ground color.
+    const grounds = new Set(fams.map((f) => MOON_PRESETS[f].colA.join(',')))
+    expect(grounds.size).toBe(fams.length)
+    for (const f of fams) {
+      const p = MOON_PRESETS[f]
+      for (const c of [...p.colA, ...p.colB, ...p.colC]) {
+        expect(c).toBeGreaterThanOrEqual(0)
+        expect(c).toBeLessThan(1)
+      }
+      expect(p.relief).toBeGreaterThan(0)
+    }
   })
 })

@@ -114,3 +114,88 @@ export function octavesFor(pixelRadius: number): number {
   if (pixelRadius < 64) return 4
   return 6
 }
+
+/** The moon terrain of each family, by the spec. */
+export type MoonTerrain = 'ice' | 'regolith' | 'basalt' | 'glassy' | 'rust'
+
+/**
+ * Uniforms for the one moon surface shader. Colors are linear albedo, below 1.
+ * The values are tune values. Only the terrain names come from the spec.
+ */
+export type MoonPreset = {
+  terrain: MoonTerrain
+  /** The main ground. */
+  colA: Rgb
+  /** Dark plains, old crater floors and rille floors. */
+  colB: Rgb
+  /** Fresh ejecta and the rays of young craters. */
+  colC: Rgb
+  /** 0 to 1: the part of the surface in dark plains. */
+  plains: number
+  /** 0 to 1: the crater density. */
+  craters: number
+  /** 0 to 1: the rille amount. */
+  rilles: number
+  /** Height scale of the relief in the bump lighting. */
+  relief: number
+  /** Specular strength. */
+  spec: number
+}
+
+export const MOON_PRESETS: Record<Family, MoonPreset> = {
+  haiku: {
+    terrain: 'ice',
+    colA: [0.78, 0.84, 0.9],
+    colB: [0.42, 0.56, 0.7],
+    colC: [0.92, 0.95, 0.98],
+    plains: 0.15,
+    craters: 0.35,
+    rilles: 0.9,
+    relief: 0.7,
+    spec: 0.25,
+  },
+  sonnet: {
+    terrain: 'regolith',
+    colA: [0.5, 0.48, 0.45],
+    colB: [0.3, 0.29, 0.28],
+    colC: [0.72, 0.7, 0.67],
+    plains: 0.2,
+    craters: 0.75,
+    rilles: 0.35,
+    relief: 1.0,
+    spec: 0,
+  },
+  opus: {
+    terrain: 'basalt',
+    colA: [0.16, 0.155, 0.15],
+    colB: [0.07, 0.068, 0.068],
+    colC: [0.34, 0.33, 0.31],
+    plains: 0.55,
+    craters: 0.5,
+    rilles: 0.8,
+    relief: 1.0,
+    spec: 0.05,
+  },
+  fable: {
+    terrain: 'glassy',
+    colA: [0.16, 0.12, 0.26],
+    colB: [0.07, 0.05, 0.13],
+    colC: [0.45, 0.4, 0.62],
+    plains: 0.35,
+    craters: 0.3,
+    rilles: 0.5,
+    relief: 0.6,
+    spec: 0.55,
+  },
+  other: {
+    terrain: 'rust',
+    colA: [0.42, 0.2, 0.1],
+    colB: [0.24, 0.11, 0.06],
+    colC: [0.6, 0.36, 0.22],
+    plains: 0.3,
+    craters: 0.6,
+    rilles: 0.55,
+    relief: 0.9,
+    spec: 0,
+  },
+}
