@@ -1,0 +1,207 @@
+import { describe, expect, it, vi } from 'vitest'
+import { emptySession, SNAPSHOT_VERSION, type Snapshot } from '../../contract/snapshot'
+import { connectLive, nextState, readPairCode, type ConnState } from '../src/data/live'
+
+function loc(hash: string): Location {
+  return { hash, pathname: '/', search: '?demo=1' } as unknown as Location
+}
+function hist() {
+  return { replaceState: vi.fn() } as unknown as History & { replaceState: ReturnType<typeof vi.fn> }
+}
+function store(initial: Record<string, string> = {}): Storage {
+  const m = new Map(Object.entries(initial))
+  return {
+    getItem: (k: string) => m.get(k) ?? null,
+    setItem: (k: string, v: string) => void m.set(k, v),
+    removeItem: (k: string) => void m.delete(k),
+  } as unknown as Storage
+}
+
+class FakeES {
+  static all: FakeES[] = []
+  listeners = new Map<string, ((e: any) => void)[]>()
+  closed = false
+  constructor(public url: string) {
+    FakeES.all.push(this)
+  }
+  addEventListener(t: string, f: (e: any) => void) {
+    this.listeners.set(t, [...(this.listeners.get(t) ?? []), f])
+  }
+  close() {
+    this.closed = true
+  }
+  emit(t: string, e: any = {}) {
+    for (const f of this.listeners.get(t) ?? []) f(e)
+  }
+}
+
+const flush = () => new Promise((r) => setTimeout(r, 0))
+
+function snap(t: number): Snapshot {
+  return {
+    v: SNAPSHOT_VERSION,
+    t,
+    session: { startedAt: 0, costUsd: null, depthLimit: null },
+    agents: [
+      { id: 'main', parentId: null, name: 'main', label: '', model: null, effort: null, tokens: 1, window: 2, start: 0, endedAt: null, status: 'running' },
+    ],
+  }
+}
+
+function setup(opts: { hash?: string; stored?: Record<string, string>; fetch?: any } = {}) {
+  FakeES.all = []
+  const h = hist()
+  const storage = store(opts.stored)
+  let nowMs = 1000
+  let tick: () => void = () => {}
+  const fetchFn =
+    opts.fetch ?? vi.fn(async () => new Response(JSON.stringify({ ticket: 'T1.sig' }), { status: 200 }))
+  const source = connectLive({
+    fetch: fetchFn,
+    EventSource: FakeES as unknown as typeof EventSource,
+    storage,
+    now: () => nowMs,
+    loc: loc(opts.hash ?? ''),
+    hist: h,
+    setInterval: ((f: () => void) => {
+      tick = f
+      return 1
+    }) as unknown as typeof setInterval,
+  })
+  const states: ConnState[] = []
+  const snaps: Snapshot[] = []
+  source.subscribe((s) => snaps.push(s), (s) => states.push(s))
+  return { fetchFn, storage, states, snaps, h, advance: (ms: number) => { nowMs += ms; tick() } }
+}
+
+describe('readPairCode', () => {
+  it('reads and removes the fragment', () => {
+    const h = hist()
+    expect(readPairCode(loc('#pair=abc123'), h)).toBe('abc123')
+    expect(h.replaceState).toHaveBeenCalledWith(null, '', '/?demo=1')
+  })
+  it('returns null without a code and leaves the URL alone', () => {
+    const h = hist()
+    expect(readPairCode(loc(''), h)).toBeNull()
+    expect(h.replaceState).not.toHaveBeenCalled()
+  })
+})
+
+describe('connectLive', () => {
+  it('pairs once, stores the ticket, opens /events with it', async () => {
+    const t = setup({ hash: '#pair=code1' })
+    expect(FakeES.all).toHaveLength(0)
+    await flush()
+    expect(t.fetchFn).toHaveBeenCalledTimes(1)
+    const [url, init] = t.fetchFn.mock.calls[0]
+    expect(url).toBe('/pair')
+    expect(init.method).toBe('POST')
+    expect(JSON.parse(init.body)).toEqual({ code: 'code1' })
+    expect(t.storage.getItem('orrery.ticket')).toBe('T1.sig')
+    expect(FakeES.all).toHaveLength(1)
+    expect(FakeES.all[0]!.url).toBe('/events?t=T1.sig')
+  })
+
+  it('a pair code in the URL replaces a stored ticket', async () => {
+    const t = setup({ hash: '#pair=new', stored: { 'orrery.ticket': 'OLD' } })
+    await flush()
+    expect(t.fetchFn).toHaveBeenCalledTimes(1)
+    expect(t.storage.getItem('orrery.ticket')).toBe('T1.sig')
+    expect(FakeES.all[0]!.url).toBe('/events?t=T1.sig')
+  })
+
+  it('reuses a stored ticket without pairing', async () => {
+    const t = setup({ stored: { 'orrery.ticket': 'STORED' } })
+    await flush()
+    expect(t.fetchFn).not.toHaveBeenCalled()
+    expect(FakeES.all[0]!.url).toBe('/events?t=STORED')
+  })
+
+  it('no code and no ticket is unpaired', async () => {
+    const t = setup()
+    await flush()
+    expect(t.states.at(-1)).toBe('unpaired')
+    expect(FakeES.all).toHaveLength(0)
+  })
+
+  it('a refused pair code is unpaired', async () => {
+    const t = setup({ hash: '#pair=bad', fetch: vi.fn(async () => new Response('', { status: 403 })) })
+    await flush()
+    expect(t.states.at(-1)).toBe('unpaired')
+    expect(FakeES.all).toHaveLength(0)
+  })
+
+  it('401 is unpaired and drops the ticket', async () => {
+    const fetchFn = vi.fn(async (_u: string) => new Response('', { status: 401 }))
+    const t = setup({ stored: { 'orrery.ticket': 'BAD' }, fetch: fetchFn })
+    await flush()
+    FakeES.all[0]!.emit('error')
+    await flush()
+    expect(fetchFn).toHaveBeenCalledTimes(1)
+    expect(fetchFn.mock.calls[0]![0]).toBe('/events?t=BAD')
+    expect(t.states.at(-1)).toBe('unpaired')
+    expect(t.storage.getItem('orrery.ticket')).toBeNull()
+    expect(FakeES.all[0]!.closed).toBe(true)
+  })
+
+  it('an error before open without a 401 is disconnected', async () => {
+    const fetchFn = vi.fn(async () => new Response('', { status: 200 }))
+    const t = setup({ stored: { 'orrery.ticket': 'OK' }, fetch: fetchFn })
+    await flush()
+    FakeES.all[0]!.emit('error')
+    await flush()
+    expect(t.states.at(-1)).toBe('disconnected')
+    expect(t.storage.getItem('orrery.ticket')).toBe('OK')
+  })
+
+  it('goes live on a snapshot, stale after 15 s, new-session on an empty one', async () => {
+    const t = setup({ stored: { 'orrery.ticket': 'OK' } })
+    await flush()
+    const es = FakeES.all[0]!
+    es.emit('open')
+    es.emit('snapshot', { data: JSON.stringify(snap(1)) })
+    expect(t.snaps).toHaveLength(1)
+    expect(t.states.at(-1)).toBe('live')
+    t.advance(15_001)
+    expect(t.states.at(-1)).toBe('stale')
+    es.emit('snapshot', { data: JSON.stringify(emptySession(2)) })
+    expect(t.states.at(-1)).toBe('new-session')
+    es.emit('snapshot', { data: JSON.stringify(snap(3)) })
+    expect(t.states.at(-1)).toBe('live')
+  })
+
+  it('ignores a snapshot with bad JSON or another version', async () => {
+    const t = setup({ stored: { 'orrery.ticket': 'OK' } })
+    await flush()
+    const es = FakeES.all[0]!
+    es.emit('snapshot', { data: '{nope' })
+    es.emit('snapshot', { data: JSON.stringify({ ...snap(1), v: 2 }) })
+    expect(t.snaps).toHaveLength(0)
+  })
+})
+
+describe('nextState', () => {
+  it('connecting to live on a snapshot', () => {
+    expect(nextState('connecting', 'snapshot', 0)).toBe('live')
+  })
+  it('live to stale after 15 000 ms', () => {
+    expect(nextState('live', 'tick', 15_000)).toBe('live')
+    expect(nextState('live', 'tick', 15_001)).toBe('stale')
+  })
+  it('stale to live on a snapshot', () => {
+    expect(nextState('stale', 'snapshot', 0)).toBe('live')
+  })
+  it('error gives disconnected, and a snapshot recovers', () => {
+    expect(nextState('live', 'error', 0)).toBe('disconnected')
+    expect(nextState('disconnected', 'snapshot', 0)).toBe('live')
+  })
+  it('empty session gives new-session, and a normal snapshot gives live', () => {
+    expect(nextState('live', 'empty-session', 0)).toBe('new-session')
+    expect(nextState('new-session', 'snapshot', 0)).toBe('live')
+  })
+  it('unauthorized gives unpaired, and unpaired stays through tick and error', () => {
+    expect(nextState('connecting', 'unauthorized', 0)).toBe('unpaired')
+    expect(nextState('unpaired', 'tick', 99_999)).toBe('unpaired')
+    expect(nextState('unpaired', 'error', 0)).toBe('unpaired')
+  })
+})

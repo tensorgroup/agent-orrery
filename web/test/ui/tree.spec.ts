@@ -1,0 +1,104 @@
+// @vitest-environment jsdom
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { emptySession, type AgentRow, type Snapshot } from '../../../contract/snapshot'
+import { renderTree } from '../../src/ui/tree'
+
+function row(id: string, parentId: string | null, extra: Partial<AgentRow> = {}): AgentRow {
+  return {
+    id, parentId, name: id, label: '', model: 'claude-sonnet-5-5', effort: 'high',
+    tokens: 12_300, window: 200_000, start: 0, endedAt: null, status: 'running', ...extra,
+  }
+}
+function snap(agents: AgentRow[]): Snapshot {
+  return { ...emptySession(60_000), agents }
+}
+
+afterEach(() => {
+  document.body.replaceChildren()
+})
+
+function mount() {
+  const root = document.createElement('div')
+  document.body.append(root)
+  return root
+}
+
+describe('renderTree', () => {
+  it('renders markup in labels as text', () => {
+    const root = mount()
+    renderTree(root, snap([row('main', null, { label: '<img src=x onerror=alert(1)>', name: '<b>x</b>' })]), null, () => {})
+    expect(root.querySelector('img')).toBeNull()
+    expect(root.querySelector('b')).toBeNull()
+    expect(root.textContent).toContain('<img src=x onerror=alert(1)>')
+    expect(root.textContent).toContain('<b>x</b>')
+  })
+
+  it('shows model, tokens, percent, age and status', () => {
+    const root = mount()
+    renderTree(root, snap([row('main', null)]), null, () => {})
+    const t = root.textContent ?? ''
+    expect(t).toContain('Sonnet 5.5')
+    expect(t).toContain('high')
+    expect(t).toContain('12.3k / 200k (6%)')
+    expect(t).toContain('1m')
+    expect(t).toContain('running')
+  })
+
+  it('nests moons under planets', () => {
+    const root = mount()
+    renderTree(root, snap([row('main', null), row('p1', 'main'), row('m1', 'p1')]), null, () => {})
+    expect(root.querySelector('ul[role="tree"]')).not.toBeNull()
+    const m1 = root.querySelector('li[data-id="m1"]')!
+    expect(m1.parentElement?.closest('li')?.getAttribute('data-id')).toBe('p1')
+    expect(root.querySelector('li[data-id="p1"]')!.parentElement?.closest('li')?.getAttribute('data-id')).toBe('main')
+    expect(root.querySelectorAll('[role="treeitem"]')).toHaveLength(3)
+  })
+
+  it('Enter on a row calls onSelect', () => {
+    const root = mount()
+    const onSelect = vi.fn()
+    renderTree(root, snap([row('main', null), row('p1', 'main')]), null, onSelect)
+    const li = root.querySelector<HTMLElement>('li[data-id="p1"]')!
+    li.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
+    expect(onSelect).toHaveBeenCalledWith('p1')
+  })
+
+  it('arrow keys move focus through the rows', () => {
+    const root = mount()
+    renderTree(root, snap([row('main', null), row('p1', 'main'), row('p2', 'main')]), null, () => {})
+    const main = root.querySelector<HTMLElement>('li[data-id="main"]')!
+    main.focus()
+    main.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }))
+    expect(document.activeElement?.getAttribute('data-id')).toBe('p1')
+    document.activeElement!.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }))
+    expect(document.activeElement?.getAttribute('data-id')).toBe('p2')
+    document.activeElement!.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowUp', bubbles: true }))
+    expect(document.activeElement?.getAttribute('data-id')).toBe('p1')
+  })
+
+  it('a re-render keeps focus on the same row', () => {
+    const root = mount()
+    const s1 = snap([row('main', null), row('p1', 'main'), row('p2', 'main')])
+    renderTree(root, s1, null, () => {})
+    const li = root.querySelector<HTMLElement>('li[data-id="p1"]')!
+    li.focus()
+    renderTree(root, snap([row('main', null), row('p1', 'main', { tokens: 99_000 }), row('p2', 'main')]), 'p1', () => {})
+    expect(document.activeElement).toBe(li)
+    expect(root.querySelector('li[data-id="p1"]')).toBe(li)
+    expect(li.textContent).toContain('99k')
+    expect(li.getAttribute('aria-selected')).toBe('true')
+  })
+
+  it('removes rows for agents that left', () => {
+    const root = mount()
+    renderTree(root, snap([row('main', null), row('p1', 'main')]), null, () => {})
+    renderTree(root, snap([row('main', null)]), null, () => {})
+    expect(root.querySelector('li[data-id="p1"]')).toBeNull()
+  })
+
+  it('shows an empty tree for an empty session', () => {
+    const root = mount()
+    renderTree(root, emptySession(1), null, () => {})
+    expect(root.querySelectorAll('li')).toHaveLength(0)
+  })
+})
