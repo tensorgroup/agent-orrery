@@ -34,8 +34,9 @@ export function orbitPosition(
   const px = x1 * cn - y1 * ci * sn
   const py = x1 * sn + y1 * ci * cn
   const pz = y1 * si
-  // The orbit plane normal is the page y axis.
-  return [px, pz, py]
+  // The orbit plane normal is the page y axis. Page z is -py, so a prograde
+  // orbit turns counterclockwise seen from +y.
+  return [px, pz, -py]
 }
 
 /** Kepler's third law with the per-level constant. */

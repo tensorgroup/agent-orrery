@@ -19,8 +19,10 @@ describe('hash', () => {
   it('hash spreads neighbor ids', () => {
     const ph = Array.from({ length: 9 }, (_, i) => orbitElements(`p${i + 1}`).phase0)
     for (let i = 0; i < ph.length; i++)
-      for (let j = i + 1; j < ph.length; j++)
-        expect(Math.abs(ph[i]! - ph[j]!)).toBeGreaterThan(0.05)
+      for (let j = i + 1; j < ph.length; j++) {
+        const d = Math.abs(ph[i]! - ph[j]!)
+        expect(Math.min(d, 2 * Math.PI - d)).toBeGreaterThan(0.05)
+      }
   })
 
   it('orbit elements respect E_MAX and INC_MAX', () => {
@@ -56,6 +58,22 @@ describe('kepler', () => {
     expect(y).toBeCloseTo(0, 12)
     const [, y2] = orbitPosition(5, 0, 0.07, 0.3, 0.2, 1.1)
     expect(Math.abs(y2)).toBeLessThanOrEqual(5 * Math.sin(0.07) + 1e-9)
+  })
+
+  it('the orbit turns counterclockwise seen from +y', () => {
+    for (const L of [0, 1, 2.5, 4, 5.5]) {
+      const p = orbitPosition(5, 0.01, 0, 0.4, 0.9, L)
+      const q = orbitPosition(5, 0.01, 0, 0.4, 0.9, L + 1e-3)
+      const crossY = p[2] * q[0] - p[0] * q[2]
+      expect(crossY).toBeGreaterThan(0)
+    }
+  })
+
+  it('periapsis is at L = 0 and apoapsis at L = pi', () => {
+    const a = 7
+    const e = 0.02
+    expect(Math.hypot(...orbitPosition(a, e, 0.05, 0.3, 1.2, 0))).toBeCloseTo(a * (1 - e), 9)
+    expect(Math.hypot(...orbitPosition(a, e, 0.05, 0.3, 1.2, Math.PI))).toBeCloseTo(a * (1 + e), 9)
   })
 
   it('Kepler III per level', () => {

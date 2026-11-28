@@ -17,6 +17,7 @@ export const C = {
   Q_MIN: 0.001,
   Q_MAX: 0.01,
   P_SUN: 1,
+  MASS_EPS: 1e-12, // a mass at or below this counts as 0 (no Hill term, no barycenter shift)
 
   // Slot layout.
   C_H: 1,
@@ -47,6 +48,10 @@ export const C = {
 
   // Done bodies and trails.
   DONE_SPIRAL_S: 3,
+  SPIRAL_LIFT_U: 0.3, // part of the spiral time that lifts the body before it moves in
+  SPIRAL_LIFT_MARGIN: 0.5, // times level scale, added to the spiral lift height
+  FADE_S: 1.5, // failed and stopped bodies fade in place
+  FORM_S: 2, // a new body stays 'forming' at least this long
   TRAIL_START_DEG: 30,
   TRAIL_PER_MIN_DEG: 10,
   TRAIL_MAX_DEG: 330,
