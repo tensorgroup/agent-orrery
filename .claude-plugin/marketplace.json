@@ -1,0 +1,14 @@
+{
+  "name": "agent-orrery",
+  "description": "Agent Orrery: a Claude Code plugin that shows your agents as planets and moons in a 3D orrery in a browser tab.",
+  "owner": {
+    "name": "Tensor Group"
+  },
+  "plugins": [
+    {
+      "name": "agent-orrery",
+      "source": "./",
+      "description": "A 3D orrery in a browser tab. The main agent is the sun, subagents are planets, and nested subagents are moons. Size, rings, surfaces and weather show context, effort and model."
+    }
+  ]
+}

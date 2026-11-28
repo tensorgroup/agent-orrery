@@ -241,6 +241,22 @@ if (stage) {
     hovered = null
   })
 
+  // A read-only debug hook for the smoke and frame-time scripts. Never set in live mode.
+  if (offline) {
+    ;(window as unknown as { __orrery: unknown }).__orrery = {
+      textures: (): number => st.renderer.info.memory.textures,
+      /** The radius of a body in scene units. */
+      radius: (id: string): number | null => world.bodies.get(id)?.r.x ?? null,
+      /** The height of a body on screen, as a fraction of the stage height. */
+      fill: (id: string): number | null => {
+        const b = world.bodies.get(id)
+        const p = pos.get(id)
+        if (!b || !p) return null
+        return (2 * b.r.x * cssPxPerUnit(st, p)) / Math.max(1, stageEl.clientHeight)
+      },
+    }
+  }
+
   const pxMax = Math.min(window.devicePixelRatio || 1, R.PIXEL_RATIO_MAX)
   let px: PixelState = { ratio: pxMax, frames: [], stableSince: performance.now() }
 
