@@ -43,6 +43,23 @@ function unlinkOwnSocket() {
   }
 }
 
+/**
+ * Unlink the redirect file next to our socket. Do it only when it is a regular file
+ * and the socket path still holds our inode: a new bridge on the path owns the file then.
+ * Call it before the socket unlink.
+ */
+function unlinkOwnRedirect() {
+  if (own.ino === null) return
+  const html = own.path.replace(/\.sock$/, '') + '.html'
+  try {
+    const sock = lstatSync(own.path)
+    if (!sock.isSocket() || sock.ino !== own.ino) return
+    if (lstatSync(html).isFile()) unlinkSync(html)
+  } catch {
+    // The socket or the file is gone. Nothing to do.
+  }
+}
+
 function fail(message) {
   process.stderr.write(`orrery bridge: ${message}\n`)
   unlinkOwnSocket()
@@ -222,6 +239,7 @@ async function main() {
   let tcpPort = 0
 
   function shutdown(code = 0) {
+    unlinkOwnRedirect()
     unlinkOwnSocket()
     process.exit(code)
   }
@@ -348,6 +366,7 @@ async function main() {
 
   process.on('SIGTERM', () => shutdown())
   process.on('SIGINT', () => shutdown())
+  process.on('SIGHUP', () => shutdown())
   resetIdle()
 
   let bound

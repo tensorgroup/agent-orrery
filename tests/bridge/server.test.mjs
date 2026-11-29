@@ -465,3 +465,49 @@ test('unlinks only its own socket at exit', T, async () => {
     assert.equal(reply, 'mine')
   }
 })
+
+/** Start a bridge and place a regular file b.html next to b.sock. */
+async function bridgeWithRedirect(env = {}) {
+  const b = startBridge({ env })
+  await b.ready
+  const html = join(b.dir, 'b.html')
+  writeFileSync(html, '<!doctype html>', { mode: 0o600 })
+  return { b, html }
+}
+
+for (const [name, exitBy] of [['SIGTERM', 'SIGTERM'], ['SIGHUP', 'SIGHUP'], ['idle exit', 'idle']]) {
+  test(`${name} removes the sibling redirect file`, T, async () => {
+    const { b, html } = await bridgeWithRedirect(exitBy === 'idle' ? { ORRERY_IDLE_MS: '400' } : {})
+    if (exitBy !== 'idle') b.child.kill(exitBy)
+    const { code } = await b.exited
+    assert.equal(code, 0)
+    assert.equal(existsSync(html), false)
+    assert.equal(existsSync(b.socket), false)
+  })
+}
+
+test('a symlink named b.html is not removed', T, async () => {
+  const b = startBridge()
+  await b.ready
+  const target = join(b.dir, 'target.txt')
+  writeFileSync(target, 'keep')
+  const html = join(b.dir, 'b.html')
+  symlinkSync(target, html)
+  b.child.kill('SIGTERM')
+  await b.exited
+  assert.equal(lstatSync(html).isSymbolicLink(), true)
+  assert.equal(existsSync(target), true)
+})
+
+test("an old bridge does not remove a new bridge's file", T, async () => {
+  const { b, html } = await bridgeWithRedirect()
+  // A new bridge takes over the path with a new socket (a new inode).
+  unlinkSync(b.socket)
+  const other = net.createServer((c) => c.end('mine'))
+  await new Promise((r) => other.listen(b.socket, r))
+  cleanups.push(() => new Promise((r) => (other.listening ? other.close(r) : r())))
+  b.child.kill('SIGTERM')
+  const { code } = await b.exited
+  assert.equal(code, 0)
+  assert.equal(existsSync(html), true)
+})

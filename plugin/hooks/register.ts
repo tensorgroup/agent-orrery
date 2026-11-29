@@ -121,6 +121,9 @@ function parseReady(line: string): Ready | null {
   }
 }
 
+/** The redirect file sits next to the socket, in the same private folder. */
+const redirectFor = (socket: string): string => socket.replace(/\.sock$/, '') + '.html'
+
 /** Delete the redirect file, if there is one. A failure is ignored: the code in it stops working after 60 s. */
 async function removeRedirect($: EngineInterface): Promise<void> {
   const redirect = S.redirect
@@ -141,7 +144,7 @@ async function removeRedirect($: EngineInterface): Promise<void> {
  */
 async function writeRedirect($: EngineInterface, socket: string, url: string): Promise<string | null> {
   await removeRedirect($)
-  const path = socket.replace(/\.sock$/, '') + '.html'
+  const path = redirectFor(socket)
   const html = '<!doctype html><meta charset="utf-8"><meta name="referrer" content="no-referrer">' +
     `<meta http-equiv="refresh" content="0;url=${url}"><title>Agent Orrery</title>` +
     `<script>location.replace(${JSON.stringify(url)})</script>\n`
@@ -244,6 +247,8 @@ async function startBridge($: EngineInterface): Promise<{ up: Up; record: Bridge
   const socket = await socketFor($, env.CLAUDE_PLUGIN_DATA, id, saved.socket)
   let secret = saved.secret ?? hex(32)
   await update($, bridgeAtom, b => ({ ...b, id, secret }))
+  // A reload loses S.redirect, so delete the file of an earlier bridge here. A failure is ignored.
+  await $.process.run(['rm', '-f', redirectFor(socket)]).catch(() => null)
   let ready = await spawnBridge($, env, socket, secret, saved.port)
   if (ready.rotated) {
     // A new port gets a new secret, so old tickets stop working. The running

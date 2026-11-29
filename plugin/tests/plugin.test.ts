@@ -34,6 +34,8 @@ function world(on: On, opts: WorldOptions = {}) {
   const clock = mock.clock(on, { now: NOW })
   const spawns: ProcessSpawnRequest[] = []
   const runs: string[][] = []
+  /** Every run and spawn, in the order the plugin made them. */
+  const log: Array<{ kind: 'run' | 'spawn'; argv: string[] }> = []
   const stdins: Array<{ argv: string[]; stdin: string | undefined }> = []
   const fetches: Fetch[] = []
   const commands: Array<Record<string, unknown>> = []
@@ -67,6 +69,7 @@ function world(on: On, opts: WorldOptions = {}) {
   on('process.hookEnv', () => ({ value: { CLAUDE_PLUGIN_DATA: opts.data ?? DATA, CLAUDE_PID: '4242', CLAUDECODE: '1' } }))
   on('process.run', (_, e) => {
     runs.push([...e.argv])
+    log.push({ kind: 'run', argv: [...e.argv] })
     stdins.push({ argv: [...e.argv], stdin: e.init?.stdin })
     const ok = (code: number) => ({ value: { exitCode: code, stdout: '', stderr: '', isStdoutTruncated: false, isStderrTruncated: false } })
     if (e.argv[0] === 'sh' && e.argv[2] === 'setsid -f true') return ok(opts.setsid ? 0 : 1)
@@ -80,6 +83,7 @@ function world(on: On, opts: WorldOptions = {}) {
   })
   on('process.spawn', async function* (_, e, next) {
     spawns.push(e)
+    log.push({ kind: 'spawn', argv: [...e.argv] })
     if (e.argv[0] !== 'node') return { value: { code: 0, signal: null } }
     const index = bridgeCount++
     const kind = bridges.shift() ?? 'ready'
@@ -156,7 +160,7 @@ function world(on: On, opts: WorldOptions = {}) {
   const openers = () => spawns.filter(s => s.argv[0] !== 'node')
   const writes = () => stdins.filter(r => r.argv[0] === 'sh' && r.argv[2]?.includes('umask 077'))
   return {
-    opts, clock, spawns, runs, stdins, fetches, commands, sets, stopped, agents, hold,
+    opts, clock, spawns, runs, log, stdins, fetches, commands, sets, stopped, agents, hold,
     bridgeSpawns, snapshots, lastSet, openers, writes, newSession, killBridges, held,
   }
 }
@@ -261,7 +265,9 @@ test('/orrery writes a private redirect file in the run folder, opens its path, 
   expect(write!.stdin).not.toMatch(/src=|href=/)
   expect(w.openers().map(s => s.argv)).toEqual([['open', path]])
 
-  const removed = () => w.runs.filter(r => r[0] === 'rm' && r[2] === path)
+  // The bridge start also removes an old file at this path. Count only the runs after the write.
+  const wroteAt = w.runs.findIndex(r => r[0] === 'sh' && r[2]?.includes('umask 077'))
+  const removed = () => w.runs.slice(wroteAt + 1).filter(r => r[0] === 'rm' && r[2] === path)
   await w.clock.advance(29_999)
   expect(removed()).toEqual([])
   await w.clock.advance(1)
@@ -628,6 +634,42 @@ test('restarts the bridge and the poll on reload with the saved port and secret'
   w.agents.push(agent('a1'))
   await w.clock.advance(1_000)
   expect(w.snapshots()).toHaveLength(2)
+})
+
+/** The log index of the first entry that matches, or -1. */
+const indexIn = (log: Array<{ kind: string; argv: string[] }>, kind: string, match: (argv: string[]) => boolean) =>
+  log.findIndex(l => l.kind === kind && match(l.argv))
+
+test('a reload removes the old redirect file before the new spawn', async ($, on) => {
+  // The seeded record is the state after a reload. This module ran no /orrery, so it has no S.redirect.
+  const socket = `${DATA}/run/0badc0de.sock`
+  const w = world(on, {
+    seed: { bridge: { shape: 'bridge-1', value: { wanted: true, id: '0badc0de', port: 4321, socket, secret: 'ab'.repeat(32) } } },
+  })
+  await $.session.start(START)
+  await w.clock.settle()
+  const rm = indexIn(w.log, 'run', a => a.join(' ') === `rm -f ${DATA}/run/0badc0de.html`)
+  const spawn = indexIn(w.log, 'spawn', a => a[0] === 'node')
+  expect(spawn).toBeGreaterThanOrEqual(0)
+  expect(rm).toBeGreaterThanOrEqual(0)
+  expect(rm).toBeLessThan(spawn)
+})
+
+test('a reload with a long data path removes the old redirect file in the temp folder before the new spawn', async ($, on) => {
+  const socket = '/tmp/tmp.Old123/0badc0de.sock'
+  const w = world(on, {
+    data: '/home/someone/' + 'x'.repeat(100),
+    oldFolder: true,
+    seed: { bridge: { shape: 'bridge-1', value: { wanted: true, id: '0badc0de', port: 4321, socket, secret: 'ab'.repeat(32) } } },
+  })
+  await $.session.start(START)
+  await w.clock.settle()
+  const rm = indexIn(w.log, 'run', a => a.join(' ') === 'rm -f /tmp/tmp.Old123/0badc0de.html')
+  const spawn = indexIn(w.log, 'spawn', a => a[0] === 'node')
+  expect(w.bridgeSpawns()[0]!.argv[3]).toBe(socket)
+  expect(spawn).toBeGreaterThanOrEqual(0)
+  expect(rm).toBeGreaterThanOrEqual(0)
+  expect(rm).toBeLessThan(spawn)
 })
 
 test('a rotated ready line makes a new secret', async ($, on) => {
