@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
-import { emptySession, SNAPSHOT_VERSION, type Snapshot } from '../../contract/snapshot'
+import { emptySession, SNAPSHOT_VERSION, type Snapshot } from '../../plugin/contract/snapshot'
 import { connectLive, nextState, readPairCode, type ConnState } from '../src/data/live'
 
 function loc(hash: string): Location {

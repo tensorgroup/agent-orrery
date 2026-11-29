@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { emptySession, type AgentRow, type Snapshot } from '../../../contract/snapshot'
+import { emptySession, type AgentRow, type Snapshot } from '../../../plugin/contract/snapshot'
 import { renderTree } from '../../src/ui/tree'
 
 function row(id: string, parentId: string | null, extra: Partial<AgentRow> = {}): AgentRow {

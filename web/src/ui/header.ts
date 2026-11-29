@@ -1,4 +1,4 @@
-import type { Snapshot } from '../../../contract/snapshot'
+import type { Snapshot } from '../../../plugin/contract/snapshot'
 import type { ConnState } from '../data/live'
 import { fmtAge, fmtEffort, fmtPct, modelLabel } from './format'
 

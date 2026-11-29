@@ -1,6 +1,6 @@
 import * as THREE from 'three'
 import { describe, expect, it } from 'vitest'
-import { emptySession, type AgentRow } from '../../../contract/snapshot'
+import { emptySession, type AgentRow } from '../../../plugin/contract/snapshot'
 import { pickBody, type PickRaycaster } from '../../src/render/pick'
 import { applySnapshot, createWorld } from '../../src/sim/system'
 

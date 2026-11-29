@@ -1,5 +1,5 @@
 // Snapshot fixtures for the simulation tests.
-import { SNAPSHOT_VERSION, type AgentRow, type Snapshot, type Status } from '../../../contract/snapshot'
+import { SNAPSHOT_VERSION, type AgentRow, type Snapshot, type Status } from '../../../plugin/contract/snapshot'
 import { C } from '../../src/sim/constants'
 import { orbitElements } from '../../src/sim/hash'
 import { meanMotion, systemFloorFactor } from '../../src/sim/kepler'

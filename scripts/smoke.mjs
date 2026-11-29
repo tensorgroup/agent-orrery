@@ -10,8 +10,8 @@ import { fileURLToPath } from 'node:url'
 import { chromium } from 'playwright'
 
 const ROOT = fileURLToPath(new URL('..', import.meta.url))
-const BRIDGE = join(ROOT, 'bridge', 'server.mjs')
-const DIST = join(ROOT, 'web', 'dist')
+const BRIDGE = join(ROOT, 'plugin', 'bridge', 'server.mjs')
+const DIST = join(ROOT, 'plugin', 'web', 'dist')
 const SHOT = join(ROOT, 'test-results', 'smoke.png')
 const T0 = 1_800_000_000_000
 

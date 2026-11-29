@@ -1,6 +1,6 @@
 // The demo source. It makes up seeded, repeatable snapshots.
 // It uses the same Source interface as the live bridge.
-import { SNAPSHOT_VERSION, type AgentRow, type Snapshot, type Status } from '../../../contract/snapshot'
+import { SNAPSHOT_VERSION, type AgentRow, type Snapshot, type Status } from '../../../plugin/contract/snapshot'
 import type { Source } from './live'
 import { mulberry32 } from '../sim/hash'
 

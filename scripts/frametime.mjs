@@ -10,8 +10,8 @@ import { fileURLToPath } from 'node:url'
 import { chromium } from 'playwright'
 
 const ROOT = fileURLToPath(new URL('..', import.meta.url))
-const BRIDGE = join(ROOT, 'bridge', 'server.mjs')
-const DIST = join(ROOT, 'web', 'dist')
+const BRIDGE = join(ROOT, 'plugin', 'bridge', 'server.mjs')
+const DIST = join(ROOT, 'plugin', 'web', 'dist')
 const LIMIT_MS = 16.7
 const MEASURE_MS = 10_000
 const MIN_FILL = 0.6

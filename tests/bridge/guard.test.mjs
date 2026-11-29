@@ -1,7 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { Readable } from 'node:stream'
-import { checkHost, checkOrigin, SECURITY_HEADERS, readBody } from '../guard.mjs'
+import { checkHost, checkOrigin, SECURITY_HEADERS, readBody } from '../../plugin/bridge/guard.mjs'
 
 test('checkHost accepts only the loopback names with the right port', () => {
   assert.equal(checkHost('127.0.0.1:4100', 4100), true)

@@ -7,7 +7,8 @@
   "plugins": [
     {
       "name": "agent-orrery",
-      "source": "./",
+      "source": "./plugin",
+      "version": "0.2.0",
       "description": "A 3D orrery in a browser tab. The main agent is the sun, subagents are planets, and nested subagents are moons. Size, rings, surfaces and weather show context, effort and model."
     }
   ]

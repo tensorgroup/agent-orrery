@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { describe, expect, it } from 'vitest'
-import { emptySession, type Snapshot } from '../../../contract/snapshot'
+import { emptySession, type Snapshot } from '../../../plugin/contract/snapshot'
 import { renderHeader } from '../../src/ui/header'
 
 describe('renderHeader', () => {

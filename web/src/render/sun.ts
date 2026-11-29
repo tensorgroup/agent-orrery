@@ -1,6 +1,6 @@
 // The sun: a granulated HDR surface, a corona billboard and a white point light.
 import * as THREE from 'three'
-import type { AgentRow } from '../../../contract/snapshot'
+import type { AgentRow } from '../../../plugin/contract/snapshot'
 import { mulberry32 } from '../sim/hash'
 import { R } from './constants'
 import noise from './glsl/noise.glsl?raw'

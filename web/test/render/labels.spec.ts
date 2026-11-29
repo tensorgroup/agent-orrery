@@ -1,10 +1,10 @@
 // @vitest-environment jsdom
 import * as THREE from 'three'
 import { describe, expect, it } from 'vitest'
-import type { AgentRow } from '../../../contract/snapshot'
+import type { AgentRow } from '../../../plugin/contract/snapshot'
 import { createLabels, layoutLabels, type LabelItem } from '../../src/render/labels'
 import { applySnapshot, createWorld, stepWorld } from '../../src/sim/system'
-import { emptySession } from '../../../contract/snapshot'
+import { emptySession } from '../../../plugin/contract/snapshot'
 
 const item = (id: string, x: number, y: number, depth: number, extra: Partial<LabelItem> = {}): LabelItem => ({
   id, x, y, depth, w: 100, h: 30, isMoon: false, isFocus: false, ...extra,

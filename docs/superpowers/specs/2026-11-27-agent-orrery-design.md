@@ -95,17 +95,20 @@ Decision: A. It is the only approach that gives the requested look, and B can re
 
 ## Package layout
 
-The repository root is the plugin. A marketplace install copies the repository, so the built
-page must be in it.
+The `plugin/` folder is the plugin. A marketplace install copies only `plugin/`, so the built
+page must be in it. `plugin/` holds no `package.json` and no lockfile, so the install runs no
+`npm install`. The dev toolchain stays at the repository root.
 
 ```
-.claude-plugin/plugin.json, marketplace.json
-hooks/hooks.json, hooks/register.ts     the plugin module
-hooks/*.ts                              mapping to the Snapshot contract (pure, tested)
-bridge/server.mjs                       the bridge (Node, no dependencies)
-web/src/                                the page source (Vite + TypeScript + three.js)
-web/src/sim/                            pure TypeScript physics (no three.js; unit tested)
-web/dist/                               the built page, committed at each release
+.claude-plugin/marketplace.json                 the marketplace ("source": "./plugin")
+plugin/.claude-plugin/plugin.json               the plugin manifest
+plugin/hooks/hooks.json, plugin/hooks/register.ts  the plugin module
+plugin/hooks/*.ts                               mapping to the Snapshot contract (pure, tested)
+plugin/contract/snapshot.ts                     the Snapshot contract
+plugin/bridge/server.mjs                        the bridge (Node, no dependencies)
+plugin/web/dist/                                the built page, committed at each release
+web/src/                                        the page source (Vite + TypeScript + three.js)
+web/src/sim/                                    pure TypeScript physics (no three.js; unit tested)
 ```
 
 ## Architecture

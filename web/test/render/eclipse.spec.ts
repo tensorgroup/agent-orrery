@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { emptySession, type AgentRow } from '../../../contract/snapshot'
+import { emptySession, type AgentRow } from '../../../plugin/contract/snapshot'
 import { pickOccluders, shadowFactor } from '../../src/render/eclipse'
 import { applySnapshot, createWorld, stepWorld } from '../../src/sim/system'
 

@@ -8,7 +8,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
-const SERVER = fileURLToPath(new URL('../server.mjs', import.meta.url))
+const SERVER = fileURLToPath(new URL('../../plugin/bridge/server.mjs', import.meta.url))
 const SECRET = 'ab'.repeat(32)
 
 // A broken bridge must fail a test, not hang the suite.

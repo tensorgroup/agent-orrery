@@ -1,6 +1,6 @@
 import './style.css'
 import type { Vector3 } from 'three'
-import { emptySession, type Snapshot } from '../../contract/snapshot'
+import { emptySession, type Snapshot } from '../../plugin/contract/snapshot'
 import { createDemo, createLoadFixture, demoSnapshot } from './data/demo'
 import { connectLive, type ConnState, type Source } from './data/live'
 import { createBakeQueue } from './render/bake-queue'

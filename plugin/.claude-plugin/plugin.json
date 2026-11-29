@@ -1,6 +1,6 @@
 {
   "name": "agent-orrery",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "A 3D orrery in a browser tab that shows your Claude Code agents as planets and moons: context, effort, status and cost.",
   "author": {
     "name": "Tensor Group"
@@ -12,5 +12,11 @@
     "visualization",
     "three.js"
   ],
-  "types": "./types/index.d.ts"
+  "types": "./types/index.d.ts",
+  "network": {
+    "hosts": []
+  },
+  "engines": {
+    "claude-code": ">=2.1.332"
+  }
 }

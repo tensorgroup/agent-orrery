@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import type { AgentRow, Snapshot } from '../../contract/snapshot'
+import type { AgentRow, Snapshot } from '../../plugin/contract/snapshot'
 import { createDemo, createLoadFixture, demoSnapshot, DEMO_LOOP_MS } from '../src/data/demo'
 
 const T0 = 1_800_000_000_000

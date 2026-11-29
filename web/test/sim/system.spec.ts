@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { emptySession, type Snapshot, type Status } from '../../../contract/snapshot'
+import { emptySession, type Snapshot, type Status } from '../../../plugin/contract/snapshot'
 import { C } from '../../src/sim/constants'
 import { meanMotion } from '../../src/sim/kepler'
 import { displayRadius } from '../../src/sim/mass'

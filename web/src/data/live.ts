@@ -1,5 +1,5 @@
 // The live data source. It pairs with the bridge once, then reads snapshots over SSE.
-import { SNAPSHOT_VERSION, type Snapshot } from '../../../contract/snapshot'
+import { SNAPSHOT_VERSION, type Snapshot } from '../../../plugin/contract/snapshot'
 
 export type ConnState = 'connecting' | 'live' | 'stale' | 'disconnected' | 'unpaired' | 'new-session'
 export type ConnEvent = 'open' | 'snapshot' | 'empty-session' | 'error' | 'unauthorized' | 'tick'

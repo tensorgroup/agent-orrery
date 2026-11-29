@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { createAuth } from '../auth.mjs'
+import { createAuth } from '../../plugin/bridge/auth.mjs'
 
 const SECRET = 'a'.repeat(64)
 
