@@ -292,6 +292,13 @@ describe('nextState', () => {
     expect(nextState('live', 'tick', 15_000)).toBe('live')
     expect(nextState('live', 'tick', 15_001)).toBe('stale')
   })
+  it('new-session to stale after 15 000 ms', () => {
+    expect(nextState('new-session', 'tick', 15_000)).toBe('new-session')
+    expect(nextState('new-session', 'tick', 15_001)).toBe('stale')
+  })
+  it('stale to new-session on an empty snapshot', () => {
+    expect(nextState('stale', 'empty-session', 0)).toBe('new-session')
+  })
   it('stale to live on a snapshot', () => {
     expect(nextState('stale', 'snapshot', 0)).toBe('live')
   })

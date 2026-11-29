@@ -38,7 +38,7 @@ export function nextState(prev: ConnState, ev: ConnEvent, sinceSnapshotMs: numbe
     case 'unauthorized':
       return 'unpaired'
     case 'tick':
-      return prev === 'live' && sinceSnapshotMs > STALE_MS ? 'stale' : prev
+      return (prev === 'live' || prev === 'new-session') && sinceSnapshotMs > STALE_MS ? 'stale' : prev
   }
 }
 
