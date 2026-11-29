@@ -31,6 +31,7 @@ const STATUS_TEXT: Record<ConnState, string> = {
   disconnected: 'The bridge is not reachable. The page tries again.',
   unpaired: 'Run /orrery again.',
   'new-session': 'New session. No agents yet.',
+  'other-user': 'The bridge refused this browser: it does not run as your user. Open the URL in a browser that runs as you.',
 }
 
 const header = document.getElementById('header')!

@@ -142,7 +142,7 @@ const boxes = (page) =>
       const b = e.getBoundingClientRect()
       return { x: b.x, y: b.y, w: b.width, h: b.height }
     }
-    return { stage: r('#stage'), key: r('#key'), tree: r('#tree'), controls: r('#controls') }
+    return { stage: r('#stage'), key: r('#key'), tree: r('#tree'), controls: r('#controls'), status: r('#status') }
   })
 const overlap = (a, b) => a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h
 const fmt = (b) => JSON.stringify(b)
@@ -173,6 +173,18 @@ async function partC(browser, bridge) {
   await narrow.close()
   console.log('  ok: at 640 px the stage, the key and the tree stay apart and the tree works')
 
+  for (const height of [500, 400]) {
+    const short = await open({ width: 640, height })
+    const b = await boxes(short)
+    await short.screenshot({ path: join(SHOTS, `narrow-${height}.png`) })
+    const at = `640x${height}`
+    if (b.tree.y + b.tree.h > b.status.y + 0.5) fail(`${at}: the tree runs under the status line: ${fmt(b)}`)
+    if (b.stage.h < 160) fail(`${at}: the stage is ${b.stage.h}px high, need 160 or more: ${fmt(b)}`)
+    if (overlap(b.key, b.tree)) fail(`${at}: the key and the tree overlap: ${fmt(b)}`)
+    await short.close()
+  }
+  console.log('  ok: at 640x500 and 640x400 the rows fit above the status line')
+
   const wide = await open({ width: 1280, height: 800 })
   const w = await boxes(wide)
   await wide.screenshot({ path: join(SHOTS, 'wide.png') })
@@ -201,8 +213,14 @@ async function partC(browser, bridge) {
   }))
   await live.screenshot({ path: join(SHOTS, 'depth.png') })
   if (colors.note !== colors.dim) fail(`the depth note is ${colors.note}, need the dim color ${colors.dim}`)
+  const fold = await live.evaluate(() => {
+    const key = document.querySelector('#key').getBoundingClientRect()
+    const note = document.querySelector('#key .key-note').getBoundingClientRect()
+    return { keyBottom: key.bottom, noteBottom: note.bottom }
+  })
+  if (fold.noteBottom > fold.keyBottom) fail(`640x800: the depth note is under the fold of the key: ${fmt(fold)}`)
   await live.close()
-  console.log('  ok: the depth note uses the dim color')
+  console.log('  ok: the depth note uses the dim color and shows without a scroll')
 }
 
 async function main() {

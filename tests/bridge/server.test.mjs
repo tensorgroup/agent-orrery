@@ -7,6 +7,7 @@ import net from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { peerCheckAvailable } from '../../plugin/bridge/peer.mjs'
 
 const SERVER = fileURLToPath(new URL('../../plugin/bridge/server.mjs', import.meta.url))
 const SECRET = 'ab'.repeat(32)
@@ -153,7 +154,8 @@ test('prints its ready line', T, async () => {
   assert.equal(ready.socket, b.socket)
   assert.equal(ready.rotated, false)
   // With no --proc-net, the check is on only on Linux, where the bridge reads the real /proc/net/tcp.
-  assert.equal(ready.peerCheck, process.platform === 'linux')
+  // Compute it as the bridge does: WSL, or a host with no readable /proc/net/tcp, gives false.
+  assert.equal(ready.peerCheck, process.platform === 'linux' && peerCheckAvailable(ready.port))
 })
 
 test('refuses a folder that is not 0700', T, async () => {
@@ -468,12 +470,16 @@ test('unlinks only its own socket at exit', T, async () => {
   }
 })
 
-/** Start a bridge and place a regular file b.html next to b.sock. */
+/**
+ * Place a regular file b.html, then start a bridge with b.sock next to it.
+ * The file is there before the start, so a short idle timer cannot fire before the write.
+ */
 async function bridgeWithRedirect(env = {}) {
-  const b = startBridge({ env })
-  await b.ready
-  const html = join(b.dir, 'b.html')
+  const dir = tempDir()
+  const html = join(dir, 'b.html')
   writeFileSync(html, '<!doctype html>', { mode: 0o600 })
+  const b = startBridge({ dir, env })
+  await b.ready
   return { b, html }
 }
 
@@ -523,7 +529,6 @@ const tcpRow = (local, remote, st, uid) =>
   `   0: 0100007F:${hexPort(local)} ${remote === 0 ? '00000000' : '0100007F'}:${hexPort(remote)} ${st} ` +
   `00000000:00000000 00:00000000 00000000  ${uid}        0 1 1 0\n`
 
-/** Start a bridge on a known port with a fake /proc/net that holds its listening row. */
 /** A fake /proc folder with a net folder in it. The bridge takes /proc as the parent of --proc-net. */
 function fakeProc() {
   const proc = tempDir()
@@ -532,19 +537,31 @@ function fakeProc() {
   return { proc, procNet }
 }
 
+/**
+ * Start a bridge on a known port with a fake /proc/net that holds its listening row.
+ * Another process can take the free port between the probe and the bridge's listen.
+ * Then the bridge moves to a new port, so try again with a new port, at most 5 times.
+ */
 async function peerBridge() {
-  const holder = await holdPort()
-  const port = holder.address().port
-  await new Promise((r) => holder.close(r))
-  const { procNet } = fakeProc()
-  const listen = tcpRow(port, 0, '0A', process.getuid())
-  writeFileSync(join(procNet, 'tcp'), TCP_HEADER + listen)
-  const b = startBridge({ args: ['--port', String(port), '--proc-net', procNet] })
-  const ready = await b.ready
-  assert.equal(ready.port, port)
-  /** Write the fake tcp file: the listening row and the given rows. */
-  const setRows = (...rows) => writeFileSync(join(procNet, 'tcp'), TCP_HEADER + listen + rows.join(''))
-  return { b, port, ready, procNet, setRows }
+  for (let attempt = 1; ; attempt++) {
+    const holder = await holdPort()
+    const port = holder.address().port
+    await new Promise((r) => holder.close(r))
+    const { procNet } = fakeProc()
+    const listen = tcpRow(port, 0, '0A', process.getuid())
+    writeFileSync(join(procNet, 'tcp'), TCP_HEADER + listen)
+    const b = startBridge({ args: ['--port', String(port), '--proc-net', procNet] })
+    const ready = await b.ready
+    if (ready.port !== port && attempt < 5) {
+      b.child.kill('SIGKILL')
+      await b.exited
+      continue
+    }
+    assert.equal(ready.port, port)
+    /** Write the fake tcp file: the listening row and the given rows. */
+    const setRows = (...rows) => writeFileSync(join(procNet, 'tcp'), TCP_HEADER + listen + rows.join(''))
+    return { b, port, ready, procNet, setRows }
+  }
 }
 
 /**

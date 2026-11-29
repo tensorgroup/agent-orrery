@@ -19,7 +19,8 @@ body {
 #header { display: flex; flex-wrap: wrap; gap: 4px 16px; padding: 8px 16px; background: var(--panel); }
 .hd-conn { margin-left: auto; color: var(--dim); }
 .hd-conn[data-state='live'] { color: var(--accent); }
-.hd-conn[data-state='disconnected'], .hd-conn[data-state='unpaired'] { color: var(--bad); }
+.hd-conn[data-state='disconnected'], .hd-conn[data-state='unpaired'],
+.hd-conn[data-state='other-user'] { color: var(--bad); }
 main { position: relative; display: grid; grid-template-columns: 1fr minmax(260px, 380px); min-height: 0; }
 #stage { position: relative; isolation: isolate; min-width: 0; min-height: 0; overflow: hidden; }
 #stage canvas { display: block; touch-action: none; }
@@ -43,9 +44,6 @@ main { position: relative; display: grid; grid-template-columns: 1fr minmax(260p
 .row .label { flex-basis: 100%; color: var(--dim); }
 li[data-status='failed'] > .row .status { color: var(--bad); }
 #status { margin: 0; padding: 8px 16px; color: var(--dim); }
-@media (max-width: 640px) {
-  main { grid-template-columns: 1fr; grid-template-rows: 1fr auto; }
-}
 #key {
   position: absolute; z-index: 5; left: 8px; bottom: 8px; max-width: 300px; max-height: 45%; overflow: auto;
   padding: 6px 10px; border: 1px solid #2a3346; border-radius: 6px;
@@ -57,8 +55,13 @@ li[data-status='failed'] > .row .status { color: var(--bad); }
 #key li b { color: var(--accent); font-weight: 600; }
 #key .key-note { margin: 6px 0 0; color: var(--dim); }
 @media (max-width: 640px) {
-  main { grid-template-rows: minmax(240px, 1fr) auto minmax(120px, 35vh); }
+  main { grid-template-columns: 1fr; grid-template-rows: minmax(240px, 1fr) auto minmax(120px, 35vh); }
   #key { position: static; grid-column: 1; max-width: none; max-height: 30vh; margin: 0; border-radius: 0; border-width: 1px 0; }
+}
+@media (max-width: 640px) and (max-height: 600px) {
+  /* A short window: smaller minimums, so the rows fit above the status line. The key and the tree scroll. */
+  main { grid-template-rows: minmax(160px, 1fr) auto minmax(80px, 25vh); }
+  #key { max-height: 20vh; }
 }
 .orrery-label {
   white-space: nowrap; pointer-events: none; padding: 1px 4px; border-radius: 3px;

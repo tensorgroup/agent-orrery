@@ -105,15 +105,14 @@ export function renderTree(
   }
 
   // Remove the rows of departed agents first, so a row that stays is not moved.
-  // If the focused row goes, pick its neighbor: the next row, else the previous, else the parent.
+  // If the focused row goes, pick its neighbor: the next row, else the previous. The rows are in
+  // DOM pre-order, so the search back reaches the parent too.
   const before = visibleRows(st.ul)
   let focusRow = before.find((r) => r === document.activeElement) ?? null
   if (focusRow && !ids.has(focusRow.dataset.id!)) {
     const keep = (r: HTMLLIElement) => ids.has(r.dataset.id!)
     const i = before.indexOf(focusRow)
-    const parent = focusRow.parentElement?.closest<HTMLLIElement>('li[role="treeitem"]') ?? null
-    focusRow =
-      before.slice(i + 1).find(keep) ?? before.slice(0, i).reverse().find(keep) ?? (parent && keep(parent) ? parent : null)
+    focusRow = before.slice(i + 1).find(keep) ?? before.slice(0, i).reverse().find(keep) ?? null
   }
   for (const [id, li] of st.rows) {
     if (!ids.has(id)) {

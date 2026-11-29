@@ -204,14 +204,20 @@ and model-written text in agent labels.
   listening socket with its uid, and the host is not WSL. Then the opener gets the URL with
   the code directly.
 - **Limits of the same-user check.** The bridge accepts pairing only from a socket that the
-  same user owns. A forwarder that this user runs, and that other users can reach (for
-  example `socat` or `ssh -L`), makes its own socket to the bridge, so it defeats the check:
-  another user who reads the code from the process arguments can pair through it. The code
-  works once and expires after 60 s. On WSL the check is off (`/proc/sys/kernel/osrelease`
-  holds `microsoft` or `WSL`, or `WSLInterop` is in `/proc/sys/fs/binfmt_misc`): a Windows
-  browser reaches the bridge through a relay that runs as root, or that leaves no client row.
-  So WSL keeps the redirect file and the v1 pairing. If `/proc/net/tcp` becomes unreadable
-  after the start, pairing fails with 403 until the next bridge start. The `--proc-net <dir>`
+  same user owns. A forwarder that this user runs, and that other users can reach, makes its
+  own socket to the bridge, so it defeats the check: another user who reads the code from the
+  process arguments can pair through it. A forwarder is any program of this user that
+  connects to the bridge for a client with no login: `socat`, `ssh -L`, mitmproxy, Burp, a
+  local SOCKS or HTTP proxy. Such a pair gives the other user a read ticket, not only one
+  code. The ticket stays valid until the bridge gets a new secret, so its read access lasts
+  past the 60 s of the code. A new `/orrery` does not revoke it, and `/clear` and a module
+  reload keep the secret. The bridge gets a new secret only when the saved port is taken and
+  it moves to a new port, or when it starts in a session with no saved bridge record. A new
+  Claude Code process is such a session: `$.state` is not kept on disk, and the bridge exits
+  with Claude Code. On WSL the check is off (`/proc/sys/kernel/osrelease` holds `microsoft`
+  or `WSL`, or `WSLInterop` is in `/proc/sys/fs/binfmt_misc`): a Windows browser reaches the
+  bridge through a relay that runs as root, or that leaves no client row. So WSL keeps the
+  redirect file and the v1 pairing. If `/proc/net/tcp` becomes unreadable after the start, pairing fails with 403 until the next bridge start. The `--proc-net <dir>`
   flag of the bridge is for tests only, and the plugin never passes it.
 - Codes and tickets: 128 random bits or more (`crypto.randomBytes`), compared with
   `timingSafeEqual`.

@@ -13,6 +13,13 @@ describe('renderKey', () => {
       expect(el.textContent).not.toContain(line)
     }
   })
+  it('puts the depth line first, before the legend', () => {
+    const el = document.createElement('div')
+    renderKey(el, 1)
+    const details = el.querySelector('details')!
+    expect(details.children[0]!.tagName).toBe('SUMMARY')
+    expect(details.children[1]!.textContent).toBe(line)
+  })
   it('explains the surface types, the gauge ring and the ticks', () => {
     const el = document.createElement('div')
     renderKey(el, null)

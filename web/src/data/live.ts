@@ -1,8 +1,8 @@
 // The live data source. It pairs with the bridge once, then reads snapshots over SSE.
 import { SNAPSHOT_VERSION, type Snapshot } from '../../../plugin/contract/snapshot'
 
-export type ConnState = 'connecting' | 'live' | 'stale' | 'disconnected' | 'unpaired' | 'new-session'
-export type ConnEvent = 'open' | 'snapshot' | 'empty-session' | 'error' | 'unauthorized' | 'tick'
+export type ConnState = 'connecting' | 'live' | 'stale' | 'disconnected' | 'unpaired' | 'new-session' | 'other-user'
+export type ConnEvent = 'open' | 'snapshot' | 'empty-session' | 'error' | 'unauthorized' | 'other-user' | 'tick'
 export type Source = {
   subscribe(onSnapshot: (s: Snapshot) => void, onState: (s: ConnState) => void): () => void
 }
@@ -12,6 +12,10 @@ export const STALE_MS = 15_000
 /** A pair code works for 60 s. The page retries a failed POST /pair only while the code is younger. */
 export const CODE_LIFE_MS = 60_000
 const RETRY_MS = 1_000
+/** The wait before the one retry of a pair that the bridge refused as another user. */
+const SAME_USER_RETRY_MS = 500
+/** The 403 body text of the bridge's same-user check (plugin/bridge/server.mjs). */
+const NOT_SAME_USER = 'not the same user'
 const RETRY_MAX_MS = 30_000
 /** EventSource.CLOSED. The browser does not reconnect a source in this state. */
 const ES_CLOSED = 2
@@ -25,7 +29,7 @@ export function readPairCode(loc: Location, hist: History): string | null {
 }
 
 export function nextState(prev: ConnState, ev: ConnEvent, sinceSnapshotMs: number): ConnState {
-  if (prev === 'unpaired' && ev !== 'snapshot') return 'unpaired'
+  if ((prev === 'unpaired' || prev === 'other-user') && ev !== 'snapshot') return prev
   switch (ev) {
     case 'open':
       return prev === 'disconnected' ? 'connecting' : prev
@@ -37,6 +41,8 @@ export function nextState(prev: ConnState, ev: ConnEvent, sinceSnapshotMs: numbe
       return 'disconnected'
     case 'unauthorized':
       return 'unpaired'
+    case 'other-user':
+      return 'other-user'
     case 'tick':
       return (prev === 'live' || prev === 'new-session') && sinceSnapshotMs > STALE_MS ? 'stale' : prev
   }
@@ -137,9 +143,14 @@ export function connectLive(opts: Opts): Source {
         }, backoff())
       }
 
-      /** POST the pair code. A network failure retries after a wait while the code is younger than 60 s. */
-      const pairWith = async (code: string, codeAt: number): Promise<void> => {
+      /**
+       * POST the pair code. A network failure retries after a wait while the code is younger than 60 s.
+       * A 403 from the same-user check retries once after 500 ms: the check does not use up the code,
+       * and one /proc read can miss the row of the connection.
+       */
+      const pairWith = async (code: string, codeAt: number, isRetry = false): Promise<void> => {
         let ticket: string | null = null
+        let isOtherUser = false
         try {
           const res = await opts.fetch('/pair', {
             method: 'POST',
@@ -149,6 +160,9 @@ export function connectLive(opts: Opts): Source {
           if (res.ok) {
             const body = (await res.json()) as { ticket?: unknown }
             if (typeof body.ticket === 'string') ticket = body.ticket
+          } else if (res.status === 403) {
+            const body = (await res.json().catch(() => null)) as { error?: unknown } | null
+            isOtherUser = body?.error === NOT_SAME_USER
           }
         } catch {
           if (closed) return
@@ -160,8 +174,20 @@ export function connectLive(opts: Opts): Source {
           later(() => {
             if (closed) return
             if (opts.now() - codeAt >= CODE_LIFE_MS) step('unauthorized')
-            else void pairWith(code, codeAt)
+            else void pairWith(code, codeAt, isRetry)
           }, backoff())
+          return
+        }
+        if (closed) return
+        if (isOtherUser && !isRetry) {
+          later(() => {
+            if (!closed) void pairWith(code, codeAt, true)
+          }, SAME_USER_RETRY_MS)
+          return
+        }
+        if (isOtherUser) {
+          opts.storage.removeItem(TICKET_KEY)
+          step('other-user')
           return
         }
         failures = 0

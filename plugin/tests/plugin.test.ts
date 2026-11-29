@@ -25,8 +25,11 @@ type WorldOptions = {
   oldFolder?: boolean
   data?: string
   sysname?: string
-  /** The peerCheck field of the fake ready line. Left out, the line has no such field, as in v1. */
-  peerCheck?: boolean
+  /**
+   * The peerCheck field of the fake ready line. Left out, the line has no such field, as in v1.
+   * A list gives each bridge spawn, in order, its own value.
+   */
+  peerCheck?: boolean | boolean[]
   /** State the plugin finds at start, by key, as the atoms keep it. */
   seed?: Record<string, { shape: string; value: unknown }>
 }
@@ -39,6 +42,8 @@ function world(on: On, opts: WorldOptions = {}) {
   /** Every run and spawn, in the order the plugin made them. */
   const log: Array<{ kind: 'run' | 'spawn'; argv: string[] }> = []
   const stdins: Array<{ argv: string[]; stdin: string | undefined }> = []
+  /** The init of each run, in order. */
+  const inits: Array<{ argv: string[]; init: { timeoutMs?: number } | undefined }> = []
   const fetches: Fetch[] = []
   const commands: Array<Record<string, unknown>> = []
   const sets: Array<{ key: string; value: unknown }> = []
@@ -73,6 +78,7 @@ function world(on: On, opts: WorldOptions = {}) {
     runs.push([...e.argv])
     log.push({ kind: 'run', argv: [...e.argv] })
     stdins.push({ argv: [...e.argv], stdin: e.init?.stdin })
+    inits.push({ argv: [...e.argv], init: e.init })
     const ok = (code: number) => ({ value: { exitCode: code, stdout: '', stderr: '', isStdoutTruncated: false, isStderrTruncated: false } })
     if (e.argv[0] === 'sh' && e.argv[2] === 'setsid -f true') return ok(opts.setsid ? 0 : 1)
     if (e.argv[0] === 'sh' && e.argv[2]?.startsWith('test -d')) return ok(opts.oldFolder ? 0 : 1)
@@ -98,7 +104,8 @@ function world(on: On, opts: WorldOptions = {}) {
       return { value: { code: 1, signal: null } }
     }
     if (kind !== 'silent') {
-      const peer = opts.peerCheck === undefined ? {} : { peerCheck: opts.peerCheck }
+      const check = Array.isArray(opts.peerCheck) ? opts.peerCheck[index] : opts.peerCheck
+      const peer = check === undefined ? {} : { peerCheck: check }
       const line = JSON.stringify({ port, socket, rotated: kind === 'rotated', ...peer })
       yield { stream: 'stdout' as const, text: line.slice(0, 10) }
       yield { stream: 'stderr' as const, text: 'orrery bridge: listening\n' }
@@ -163,7 +170,7 @@ function world(on: On, opts: WorldOptions = {}) {
   const openers = () => spawns.filter(s => s.argv[0] !== 'node')
   const writes = () => stdins.filter(r => r.argv[0] === 'sh' && r.argv[2]?.includes('umask 077'))
   return {
-    opts, clock, spawns, runs, log, stdins, fetches, commands, sets, stopped, agents, hold,
+    opts, clock, spawns, runs, log, stdins, inits, fetches, commands, sets, stopped, agents, hold,
     bridgeSpawns, snapshots, lastSet, openers, writes, newSession, killBridges, held,
   }
 }
@@ -309,6 +316,15 @@ test('/orrery on Linux runs xdg-open detached with setsid -f, with its stdio clo
   expect(w.openers().map(s => s.argv)).toEqual([['sh', '-c', WITH_SETSID, 'orrery-open', w.writes()[0]!.argv[4]]])
 })
 
+test('/orrery on Linux gives the setsid probe a 2 s time limit', async ($, on) => {
+  const w = world(on, { sysname: 'Linux', setsid: true })
+  await $.session.start(START)
+  await orrery($)
+  await w.clock.settle()
+  const probe = w.inits.find(r => r.argv[0] === 'sh' && r.argv[2] === 'setsid -f true')
+  expect(probe?.init?.timeoutMs).toBe(2000)
+})
+
 test('/orrery on Linux uses plain xdg-open, with its stdio closed, when setsid -f fails', async ($, on) => {
   // A BusyBox setsid is on PATH but has no -f: `setsid -f true` exits 1.
   const w = world(on, { sysname: 'Linux', setsid: false })
@@ -354,7 +370,8 @@ test('/orrery on Linux with peerCheck: true and no setsid -f opens the http URL 
 })
 
 test('/orrery on Linux takes peerCheck from the last ready line after a rotated port', async ($, on) => {
-  const w = world(on, { sysname: 'Linux', setsid: true, peerCheck: true, bridges: ['rotated', 'ready'] })
+  // The first ready line says false. A plugin that kept it would write a redirect file.
+  const w = world(on, { sysname: 'Linux', setsid: true, peerCheck: [false, true], bridges: ['rotated', 'ready'] })
   await $.session.start(START)
   await orrery($)
   await w.clock.settle()
@@ -854,6 +871,31 @@ test('clear waits for the publish in flight and sends an empty session', async (
   // The last snapshot was reset, so the next tick posts at once.
   await w.clock.advance(1_000)
   expect(w.snapshots()).toHaveLength(4)
+})
+
+test('after /clear, an agent that ended before the clear does not show again; a new agent shows', async ($, on) => {
+  const w = world(on)
+  await $.session.start(START)
+  await orrery($)
+  const old = agent('a1')
+  w.agents.push(old)
+  await w.clock.advance(1_000)
+  ;(old as { status: string }).status = 'completed'
+  await w.clock.advance(1_000)
+  const ids = (n: number) => (w.snapshots()[n]!.body as { agents: Array<{ id: string }> }).agents.map(a => a.id)
+  expect(ids(w.snapshots().length - 1)).toEqual(['main', 'a1'])
+
+  // The engine still lists the ended agent after the clear.
+  await $.session.end({ reason: 'clear', sessionId: 's1', resume: { sessionId: 's1' } } as never)
+  w.newSession()
+  const mark = w.snapshots().length
+  await w.clock.advance(1_000)
+  expect(w.snapshots().length).toBeGreaterThan(mark)
+  expect(ids(mark)).toEqual(['main'])
+
+  w.agents.push(agent('a2'))
+  await w.clock.advance(1_000)
+  expect(ids(w.snapshots().length - 1)).toEqual(['main', 'a2'])
 })
 
 /** The record of the bridge that runs, from its spawn and its ready line (port 4100). */

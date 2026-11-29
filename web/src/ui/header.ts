@@ -9,6 +9,7 @@ const CONN_TEXT: Record<ConnState, string> = {
   disconnected: 'disconnected',
   unpaired: 'not paired',
   'new-session': 'new session',
+  'other-user': 'refused',
 }
 
 export function renderHeader(el: HTMLElement, s: Snapshot, conn: ConnState, now: number): void {

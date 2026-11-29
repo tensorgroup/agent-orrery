@@ -238,6 +238,88 @@ describe('connectLive', () => {
     expect(t.timers).toHaveLength(0)
   })
 
+  it('a pair code refused as bad is unpaired at once, with no retry', async () => {
+    const fetchFn = vi.fn(async () => new Response(JSON.stringify({ error: 'bad pair code' }), { status: 403 }))
+    const t = setup({ hash: '#pair=bad', fetch: fetchFn })
+    await flush()
+    expect(t.states.at(-1)).toBe('unpaired')
+    expect(t.timers).toHaveLength(0)
+    expect(fetchFn).toHaveBeenCalledTimes(1)
+  })
+
+  it('a pair refused as another user retries once after 500 ms, then shows other-user', async () => {
+    const fetchFn = vi.fn(async () => new Response(JSON.stringify({ error: 'not the same user' }), { status: 403 }))
+    const t = setup({ hash: '#pair=code1', fetch: fetchFn })
+    await flush()
+    expect(fetchFn).toHaveBeenCalledTimes(1)
+    expect(t.timers.map((x) => x.ms)).toEqual([500])
+    expect(t.states.at(-1)).toBe('connecting')
+    t.fire()
+    await flush()
+    expect(fetchFn).toHaveBeenCalledTimes(2)
+    expect(JSON.parse((fetchFn.mock.calls[1] as unknown as [string, RequestInit])[1].body as string)).toEqual({ code: 'code1' })
+    expect(t.states.at(-1)).toBe('other-user')
+    expect(t.timers).toHaveLength(0)
+    expect(t.storage.getItem('orrery.ticket')).toBeNull()
+    expect(FakeES.all).toHaveLength(0)
+  })
+
+  it('a pair refused as another user drops an old stored ticket', async () => {
+    const fetchFn = vi.fn(async () => new Response(JSON.stringify({ error: 'not the same user' }), { status: 403 }))
+    const t = setup({ hash: '#pair=code1', stored: { 'orrery.ticket': 'OLD' }, fetch: fetchFn })
+    await flush()
+    t.fire()
+    await flush()
+    expect(t.states.at(-1)).toBe('other-user')
+    expect(t.storage.getItem('orrery.ticket')).toBeNull()
+  })
+
+  it('a network failure on the other-user retry does not give a second other-user retry', async () => {
+    let n = 0
+    const fetchFn = vi.fn(async () => {
+      if (n++ === 1) throw new TypeError('Failed to fetch')
+      return new Response(JSON.stringify({ error: 'not the same user' }), { status: 403 })
+    })
+    const t = setup({ hash: '#pair=code1', fetch: fetchFn })
+    await flush()
+    t.fire() // the other-user retry: a network failure
+    await flush()
+    t.fire() // the network retry: refused again
+    await flush()
+    expect(fetchFn).toHaveBeenCalledTimes(3)
+    expect(t.states.at(-1)).toBe('other-user')
+    expect(t.timers).toHaveLength(0)
+  })
+
+  it('a pair refused as another user that works on the retry opens the stream', async () => {
+    let n = 0
+    const fetchFn = vi.fn(async () =>
+      n++ === 0
+        ? new Response(JSON.stringify({ error: 'not the same user' }), { status: 403 })
+        : new Response(JSON.stringify({ ticket: 'T3.sig' }), { status: 200 }),
+    )
+    const t = setup({ hash: '#pair=code1', fetch: fetchFn })
+    await flush()
+    t.fire()
+    await flush()
+    expect(t.states).not.toContain('other-user')
+    expect(t.storage.getItem('orrery.ticket')).toBe('T3.sig')
+    expect(FakeES.all[0]!.url).toBe('/events?t=T3.sig')
+  })
+
+  it('a pair refused as another user, then as a bad code, is unpaired', async () => {
+    let n = 0
+    const fetchFn = vi.fn(async () =>
+      new Response(JSON.stringify({ error: n++ === 0 ? 'not the same user' : 'bad pair code' }), { status: 403 }),
+    )
+    const t = setup({ hash: '#pair=code1', fetch: fetchFn })
+    await flush()
+    t.fire()
+    await flush()
+    expect(t.states.at(-1)).toBe('unpaired')
+    expect(t.timers).toHaveLength(0)
+  })
+
   it('a network failure of POST /pair retries while the code is younger than 60 s, then is unpaired', async () => {
     const fetchFn = vi.fn(async () => {
       throw new TypeError('Failed to fetch')
@@ -309,6 +391,12 @@ describe('nextState', () => {
   it('empty session gives new-session, and a normal snapshot gives live', () => {
     expect(nextState('live', 'empty-session', 0)).toBe('new-session')
     expect(nextState('new-session', 'snapshot', 0)).toBe('live')
+  })
+  it('other-user stays through tick, error and unauthorized', () => {
+    expect(nextState('connecting', 'other-user', 0)).toBe('other-user')
+    expect(nextState('other-user', 'tick', 99_999)).toBe('other-user')
+    expect(nextState('other-user', 'error', 0)).toBe('other-user')
+    expect(nextState('other-user', 'unauthorized', 0)).toBe('other-user')
   })
   it('unauthorized gives unpaired, and unpaired stays through tick and error', () => {
     expect(nextState('connecting', 'unauthorized', 0)).toBe('unpaired')

@@ -31,6 +31,9 @@ Then start a new session, or run `/reload-plugins` in an open one.
 
 Node 22 or later must be on your `PATH`. The plugin uses Node for its local bridge.
 Version 1 supports macOS and Linux. It supports the Claude Code CLI only.
+On Linux, `/orrery` opens the browser with `setsid -f` when that works. Without
+`setsid -f` (for example with BusyBox), the browser may close when Claude Code reloads the
+plugin.
 
 ## Update
 
@@ -104,9 +107,16 @@ The bridge is a small Node program with no dependencies. The plugin starts it on
 - On Linux, the bridge accepts pairing only from a socket that your user owns. It reads the
   owner of each connection from `/proc/net/tcp`. So `/orrery` opens the URL with the code
   directly, and snap and Flatpak browsers work. The code is then on a command line, where
-  other users can read it. A forwarder that you run, and that other users can reach (for
-  example `socat` or `ssh -L`), defeats the check: they can pair through it. The code works
-  once and expires after 60 seconds.
+  other users can read it. A forwarder that you run, and that other users can reach, defeats
+  the check: they can pair through it. A forwarder is any program that connects to the
+  bridge for a client, with no login. Examples are `socat`, `ssh -L`, mitmproxy, Burp, and a
+  local SOCKS or HTTP proxy.
+- A pair through such a forwarder gives the other user a read ticket. With the ticket, they
+  see the agent stream: names, labels, models, tokens and cost. The ticket works until the
+  bridge gets a new secret. A new `/orrery` does not end it. `/clear` and a plugin reload
+  keep the secret. The bridge gets a new secret when you start Claude Code again. It also
+  gets one when its port is taken and it moves to a new port. If the page says "not paired"
+  right after `/orrery`, stop the forwarder. Then exit Claude Code and start it again.
 - On macOS, on WSL, and on Linux without a readable `/proc/net/tcp`, the pairing code never
   goes on a command line. (On WSL a Windows browser connects through a relay that runs as
   root, so the same-user check is off there.) `/orrery` writes a small redirect file (mode 0600) in the private socket

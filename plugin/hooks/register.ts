@@ -397,7 +397,10 @@ async function tick($: EngineInterface): Promise<void> {
 async function clearSession($: EngineInterface): Promise<void> {
   while (S.publishing !== null) await S.publishing
   const clearing = (async () => {
-    S.tracker = emptyTracker()
+    // The engine still lists the agents that ended before the clear. Keep their ids as
+    // already expired, so a new 10 s does not start for them in the new session.
+    const expired = Object.fromEntries(Object.keys(S.tracker.endedAt).map(id => [id, -Infinity]))
+    S.tracker = { ...emptyTracker(), endedAt: expired }
     S.last = null
     await update($, mainAtom, () => ({ model: null, effort: null }))
     const up = S.up
@@ -427,7 +430,8 @@ export function openerArgv(target: string, sysname: string, hasSetsidF: boolean)
 /** True only when `setsid -f` works. A BusyBox setsid is on PATH but has no -f: it exits 1. */
 async function hasSetsid($: EngineInterface): Promise<boolean> {
   try {
-    return (await $.process.run(['sh', '-c', 'setsid -f true'])).exitCode === 0
+    // A stuck sh must not hold /orrery for the default 30 s.
+    return (await $.process.run(['sh', '-c', 'setsid -f true'], { timeoutMs: 2000 })).exitCode === 0
   } catch {
     return false
   }

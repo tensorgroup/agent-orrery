@@ -32,8 +32,9 @@ export function renderKey(root: HTMLElement, depthLimit: number | null): void {
     el('li', 'The trail behind a body grows with its run time.'),
     el('li', 'A dim body is waiting or idle.'),
   )
+  // The depth note goes first, so a short key shows it without a scroll.
   const parts: HTMLElement[] = [list, ring]
-  if (depthLimit === 1) parts.push(el('p', 'Nested agents are off, so no moons appear.', 'key-note'))
+  if (depthLimit === 1) parts.unshift(el('p', 'Nested agents are off, so no moons appear.', 'key-note'))
   const details = document.createElement('details')
   details.open = true
   details.append(el('summary', 'Key'), ...parts)
