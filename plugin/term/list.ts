@@ -109,9 +109,30 @@ function columnsFor(width: number) {
   }
 }
 
+/** The width of the glyph and name part, before any tree branch. The fill bar and the percent always show. */
+function nameWidth(width: number): number {
+  const cols = columnsFor(width)
+  const fixed = 2 + 9 + 5 + (cols.model ? 11 : 0) + (cols.effort ? 6 : 0) + (cols.tokens ? 7 : 0) + (cols.age ? 7 : 0) + (cols.status ? 9 : 0)
+  return Math.max(4, Math.min(18, width - fixed))
+}
+
+/** The column names, aligned with the agent lines. */
+export function columnHeaderLine(width: number): Line {
+  const cols = columnsFor(width)
+  let t = '  ' + pad('AGENT', nameWidth(width))
+  if (cols.model) t += ' ' + pad('MODEL', 10)
+  if (cols.effort) t += ' ' + pad('EFFRT', 5)
+  t += ' ' + pad('CONTEXT', 13)
+  if (cols.tokens) t += ' ' + padLeft('TOKENS', 6)
+  if (cols.age) t += ' ' + padLeft('AGE', 6)
+  if (cols.status) t += ' STATUS'
+  return [{ t, dim: true, bold: true }]
+}
+
 /** One line per agent, in tree order, fitted to width. */
 export function agentLines(s: Snapshot, now: number, width: number): Line[] {
   const cols = columnsFor(width)
+  const baseNameW = nameWidth(width)
   const lines: Line[] = []
   for (const { row, depth, last } of treeOrder(s.agents)) {
     const fam = familyOf(row.model)
@@ -123,9 +144,8 @@ export function agentLines(s: Snapshot, now: number, width: number): Line[] {
       branch += i === last.length - 1 ? (isLast ? '└' : '├') : isLast ? ' ' : '│'
     }
     const glyph = isSun ? '☉' : depth === 1 ? '●' : '•'
-    // The glyph, the fill bar and the percent always show. The name takes what the rest leaves.
-    const fixed = 2 + 9 + 5 + (cols.model ? 11 : 0) + (cols.effort ? 6 : 0) + (cols.tokens ? 7 : 0) + (cols.age ? 7 : 0) + (cols.status ? 9 : 0)
-    const nameW = Math.max(4, Math.min(18, width - fixed - branch.length))
+    // The branch takes its cells from the name, so the columns stay aligned at each depth.
+    const nameW = Math.max(1, baseNameW - branch.length)
     const line: Line = [
       { t: branch, dim: true },
       { t: glyph + ' ', color: isSun ? SUN_HEX : FAMILY_HEX[fam], dim: ended },

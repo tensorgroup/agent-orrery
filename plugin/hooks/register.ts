@@ -491,8 +491,14 @@ async function openIfDecided($: EngineInterface): Promise<void> {
   }
 }
 
+/** The /config row that draws the pane with half blocks, for fonts that draw quadrant blocks badly. */
+const HALF_BLOCKS_FIELD = 'halfBlockPixels'
+/** The /config row that lets the pane draw the picture as an image where the terminal can. */
+const IMAGES_FIELD = 'imagePixels'
+
 export const register: Register = (on, options) => {
-  registerPane(on, { idle: pollIdle })
+  // The options are fixed for an activation: a change in /config reloads the plugin.
+  registerPane(on, { idle: pollIdle }, options[HALF_BLOCKS_FIELD] === true ? 'half' : 'quadrant', options[IMAGES_FIELD] !== false)
 
   on('session.start', async ($, e, next) => {
     const started = await next(e)

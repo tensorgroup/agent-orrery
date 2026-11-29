@@ -70,10 +70,22 @@ If the browser does not open, the command prints the address. Open it by hand.
 
 ## The terminal pane
 
-The pane draws the orrery with colored half-block cells (`▀`), about 12 frames a second. It
-needs no browser and no image support, so it works over SSH and in tmux. Under the picture
+In a terminal that can show images (kitty, Ghostty, or iTerm2 3.5 and later), the pane draws
+the orrery as a real picture, up to 6 by 12 pixels in each cell, about 12 frames a second. The
+frames go to the terminal as compressed PNG, at most 3 MB a second. The pane first draws the
+picture with text blocks and checks with a one-pixel image whether the terminal shows images;
+if it does not, the picture stays as text blocks. In tmux, turn on `allow-passthrough` and
+`focus-events` to get the image; the pane shows a hint when tmux holds images back. If the
+picture is blank, turn off the `/config` row "Image picture".
+
+Everywhere else the pane draws colored quadrant-block cells (`▚`, 2 by 2 pixels in each cell),
+about 12 frames a second. If your terminal font shows gaps or seams in the picture, turn on the
+`/config` row "Half-block pixels" to use half blocks (`▀`, 1 by 2 pixels) instead. Both kinds
+of picture are drawn at a higher size, then scaled down, so edges are smooth. The text blocks
+need no browser and no image support, so the pane works over SSH and in tmux. Under the picture
 (or beside it, in a wide pane) a list shows each agent's model, effort, context fill, tokens,
-run time and status. The list redraws once a second.
+run time and status, under a row of column names. The list redraws once a second. The pane runs
+at half the speed of the browser view, so the labels are easier to read.
 
 - **Surfaces.** Planets show the model family: Haiku is an ice world, Sonnet an ocean world,
   Opus a gas giant with rings, Fable a crystal world, other models a rocky world. Moons are

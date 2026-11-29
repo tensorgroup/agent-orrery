@@ -6,12 +6,12 @@ import { otherAnnounce, yieldsTo } from '../hooks/agent-visualizer'
 const START = { cwd: '/work/project', surface: 'terminal', isInteractive: true } as const
 const NOW = 1_000_000
 
-type Blit = { requestId: string; key: string; cells: string; columns?: number; rows?: number }
+type Blit = { requestId: string; key: string; cells?: string; source?: { png?: string; rgba?: string }; columns?: number; rows?: number }
 
 /** Fakes for the engine beneath the plugin. The arrays record what the plugin did. */
 type Row = { key: string; value: unknown }
 
-function engine(on: On, opts: { unplaced?: boolean; blitDeny?: boolean; seed?: Record<string, { shape: string; value: unknown }>; panesAtStart?: string[]; rows?: Row[] } = {}) {
+function engine(on: On, opts: { unplaced?: boolean; blitDeny?: boolean; denyKeys?: string[]; denyFix?: 'tmux-passthrough'; seed?: Record<string, { shape: string; value: unknown }>; panesAtStart?: string[]; rows?: Row[] } = {}) {
   const clock = mock.clock(on, { now: NOW })
   const panes = new Map<string, { id: string; title: string; isShown: boolean; isFocused: boolean; isPlaced: boolean }>()
   for (const id of opts.panesAtStart ?? []) panes.set(id, { id, title: id, isShown: true, isFocused: false, isPlaced: true })
@@ -75,7 +75,10 @@ function engine(on: On, opts: { unplaced?: boolean; blitDeny?: boolean; seed?: R
   })
   on('ui.blit', (_, e) => {
     blits.push(e as Blit)
-    return { value: opts.blitDeny ? { deny: 'not mounted' } : {} }
+    if (opts.blitDeny) return { value: { deny: 'not mounted' } }
+    // A terminal that draws an Image's alt refuses that Image's blits.
+    if (opts.denyKeys?.includes(e.key)) return { value: opts.denyFix ? { deny: 'tmux holds images back', fix: opts.denyFix } : { deny: 'the image draws its alt here' } }
+    return { value: {} }
   })
   on('ui.invalidate', () => {
     invalidations++
@@ -100,9 +103,13 @@ function engine(on: On, opts: { unplaced?: boolean; blitDeny?: boolean; seed?: R
   }
 }
 
-/** A test after a claim, with auto-open off: the pane opens only by command. */
+/** A test after a claim, with auto-open off: the pane opens only by command. Images are off, so the picture is cells. */
 const ptest = (name: string, body: TestBody) =>
-  test(name, { options: { agentVisualizerAutoOpen: false, agentVisualizerClaimed: true } }, body)
+  test(name, { options: { agentVisualizerAutoOpen: false, agentVisualizerClaimed: true, imagePixels: false } }, body)
+
+/** As ptest, with images allowed: the pane probes the terminal and may draw the picture as an Image. */
+const itest = (name: string, body: TestBody) =>
+  test(name, { options: { agentVisualizerAutoOpen: false, agentVisualizerClaimed: true, imagePixels: true } }, body)
 
 const orrery = ($: Engine, args = '', isColorless = false) =>
   $.command.run({ command: 'orrery', args, presentation: { isColorless } } as never) as Promise<{ text?: string; isTextDisplayOnly?: true }>
@@ -183,7 +190,7 @@ ptest('the loop blits the raster at the mounted size, and only while the pane sh
   expect(b.requestId).toBe('orrery')
   expect(b.key).toBe('sky')
   // Twelve bytes a cell, padded base64.
-  expect(b.cells.length).toBe(Math.ceil((b.columns! * b.rows! * 12) / 3) * 4)
+  expect(b.cells!.length).toBe(Math.ceil((b.columns! * b.rows! * 12) / 3) * 4)
 
   // A hidden tab pauses the loop after the next once-a-second check.
   w.panes.get('orrery')!.isShown = false
@@ -386,4 +393,110 @@ ptest('an open the engine has not placed yet announces only when it is placed', 
   w.panes.get('orrery')!.isShown = true
   await w.clock.advance(1_100)
   expect(w.lastSet('agentVisualizer')?.value).toMatchObject({ title: 'Agent Orrery', isAuto: false })
+})
+
+const PNG_B64 = 'iVBORw0KGgo'
+
+itest('a terminal that takes the probe gets the picture as a PNG Image', async ($, on) => {
+  const w = engine(on)
+  await $.session.start(START)
+  await orrery($, 'demo')
+  const first = await mount($, 'terminal', 60, 40)
+  expect(await first.find({ type: 'Raster' } as never)).toBeTruthy()
+  await w.clock.advance(300)
+  expect(w.blits.some((b) => b.key === 'image-probe')).toBe(true)
+  await first.unmount()
+
+  const ui = await mount($, 'terminal', 60, 40)
+  expect(await ui.find({ type: 'Raster' } as never)).toBeFalsy()
+  expect(await ui.find({ type: 'Image', key: 'sky-image' } as never)).toBeTruthy()
+  const before = w.blits.length
+  await w.clock.advance(800)
+  const frames = w.blits.slice(before).filter((b) => b.key === 'sky-image')
+  expect(frames.length).toBeGreaterThan(2)
+  expect(frames[0]!.source?.png?.startsWith(PNG_B64)).toBe(true)
+  // The blit names the mounted size, so a stale frame after a resize is refused.
+  expect(frames[0]!.columns).toBeGreaterThan(0)
+  await ui.unmount()
+})
+
+itest('a terminal that refuses the probe keeps the cells', async ($, on) => {
+  const w = engine(on, { denyKeys: ['image-probe'] })
+  await $.session.start(START)
+  await orrery($, 'demo')
+  const first = await mount($)
+  await w.clock.advance(2_500)
+  expect(w.blits.filter((b) => b.key === 'image-probe').length).toBeGreaterThan(1)
+  await first.unmount()
+  const ui = await mount($)
+  expect(await ui.find({ type: 'Raster' } as never)).toBeTruthy()
+  expect(await ui.find({ type: 'Image', key: 'sky-image' } as never)).toBeFalsy()
+  await ui.unmount()
+})
+
+itest('image frames refused twice after a mount go back to cells', async ($, on) => {
+  const w = engine(on, { denyKeys: ['sky-image'] })
+  await $.session.start(START)
+  await orrery($, 'demo')
+  const probe = await mount($)
+  await w.clock.advance(300)
+  await probe.unmount()
+  for (let k = 0; k < 2; k++) {
+    const ui = await mount($)
+    expect(await ui.find({ type: 'Image', key: 'sky-image' } as never)).toBeTruthy()
+    await w.clock.advance(400)
+    await ui.unmount()
+  }
+  const ui = await mount($)
+  expect(await ui.find({ type: 'Raster' } as never)).toBeTruthy()
+  expect(await ui.find({ type: 'Image', key: 'sky-image' } as never)).toBeFalsy()
+  await ui.unmount()
+})
+
+itest('tmux holding images back gives one hint and keeps the cells', async ($, on) => {
+  const w = engine(on, { denyKeys: ['image-probe'], denyFix: 'tmux-passthrough' })
+  await $.session.start(START)
+  await orrery($, 'demo')
+  const ui = await mount($)
+  await w.clock.advance(3_000)
+  expect(w.toasts.filter((t) => t.includes('tmux')).length).toBe(1)
+  expect(await ui.find({ type: 'Raster' } as never)).toBeTruthy()
+  await ui.unmount()
+})
+
+itest('each probe blit sends a source other than the one the probe shows', async ($, on) => {
+  const w = engine(on, { denyKeys: ['image-probe'] })
+  await $.session.start(START)
+  await orrery($, 'demo')
+  const ui = await mount($)
+  const shown = ((await ui.find({ type: 'Image', key: 'image-probe' } as never)) as unknown as { props: { source: { rgba: string } } }).props.source.rgba
+  await w.clock.advance(2_500)
+  const sent = w.blits.filter((b) => b.key === 'image-probe').map((b) => b.source?.rgba)
+  expect(sent.length).toBeGreaterThan(1)
+  // Refused probes leave the shown source as it was, so each one sends the other source.
+  for (const s of sent) expect(s).not.toBe(shown)
+  await ui.unmount()
+})
+
+itest('a new /orrery probes again at once, after a long run of refused probes', async ($, on) => {
+  const deny = ['image-probe']
+  const w = engine(on, { denyKeys: deny })
+  await $.session.start(START)
+  await orrery($, 'demo')
+  const first = await mount($)
+  // Five seconds of refused probes: the last probe is at a high frame count.
+  await w.clock.advance(5_000)
+  await first.unmount()
+
+  // tmux passthrough turned on, say: the next probe is taken.
+  deny.length = 0
+  await orrery($, 'live')
+  const before = w.blits.filter((b) => b.key === 'image-probe').length
+  const again = await mount($)
+  await w.clock.advance(1_200)
+  expect(w.blits.filter((b) => b.key === 'image-probe').length).toBeGreaterThan(before)
+  await again.unmount()
+  const ui = await mount($)
+  expect(await ui.find({ type: 'Image', key: 'sky-image' } as never)).toBeTruthy()
+  await ui.unmount()
 })

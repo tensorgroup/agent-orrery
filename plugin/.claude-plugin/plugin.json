@@ -33,6 +33,18 @@
       "title": "Agent visualizer claimed",
       "description": "Set by the plugin at its first session after an install, when it turns auto-open off in the other agent visualizers. Hidden from /config.",
       "default": false
+    },
+    "halfBlockPixels": {
+      "type": "boolean",
+      "title": "Half-block pixels",
+      "description": "Draw the orrery picture with half blocks (1 by 2 pixels in each cell) instead of quadrant blocks (2 by 2). Turn this on if your terminal font shows gaps or seams in the picture.",
+      "default": false
+    },
+    "imagePixels": {
+      "type": "boolean",
+      "title": "Image picture",
+      "description": "Draw the orrery picture as real pixels in terminals that can show images (kitty, Ghostty, iTerm2 3.5 or later). The pane checks that images work and uses text blocks where they do not. Turn this off if the picture is blank.",
+      "default": true
     }
   }
 }

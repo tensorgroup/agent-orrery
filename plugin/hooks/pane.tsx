@@ -5,10 +5,12 @@ import { atom, read, update } from 'claude-code'
 import type { EngineInterface, On, Timer } from 'claude-code'
 
 import type { Snapshot } from '../contract/snapshot'
+import { C } from '../sim/constants'
 import { demoSnapshot } from '../sim/demo'
 import { applySnapshot, buildTree, createWorld, stepWorld, type World } from '../sim/system'
-import { agentLines, headerLine, keyLine, type Line } from '../term/list'
-import { createSceneState, encodeCells, renderScene, type SceneState } from '../term/scene'
+import { agentLines, columnHeaderLine, headerLine, keyLine, type Line } from '../term/list'
+import { encodePng, toBase64 } from '../term/png'
+import { createSceneState, encodeCells, IMAGE_MAX_CELLS, renderImage, renderScene, type PixelMode, type SceneState } from '../term/scene'
 import type { Announce, PaneMode, PaneState } from '../types'
 import { otherAnnounce, stepAsideText, yieldsTo } from './agent-visualizer'
 
@@ -20,7 +22,32 @@ const FRAME_MS = 80
 const FRAME_S = FRAME_MS / 1000
 const SECOND_TICKS = Math.round(1000 / FRAME_MS)
 const DEMO_SEED = 1
+/** The pane runs the simulation at this part of the real speed, so the labels can be read. Births, spirals and fades take longer too. */
+const ORBIT_SPEED = 0.5
 const RASTER_KEY = 'sky'
+const IMAGE_KEY = 'sky-image'
+const PROBE_KEY = 'image-probe'
+/**
+ * Two clear pixels that differ in a byte. The probe shows nothing where images work, and a space
+ * where they do not. A source equal to the last drawn sends nothing, so each probe blit sends the
+ * other one: an accepted probe is then a real send.
+ */
+const PROBE_SOURCES = [
+  { rgba: 'AAAAAA==', width: 1, height: 1 },
+  { rgba: 'AQAAAA==', width: 1, height: 1 },
+] as const
+/** The image frames may send at most this many base64 bytes a second, so the chat stays responsive. */
+const IMAGE_BYTES_PER_S = 3_000_000
+/** The longest real gap one frame catches up on. After a longer stall the world jumps no further. */
+const MAX_CATCH_UP_S = 0.5
+/** Image frames refused right after a mount, in a row, before the pane goes back to cells. */
+const IMAGE_DENIES_MAX = 2
+
+/**
+ * Where the pane stands with pixel images. probing: cells, with a one-pixel probe Image;
+ * on: the picture is an Image; off: cells only (turned off in /config, or images failed).
+ */
+type ImageState = 'probing' | 'on' | 'off'
 
 export const paneAtom = atom({ plugin: 'agent-orrery', key: 'pane' } as const,
   { open: false, mode: 'live', demoT0: null, colorless: false } as PaneState, { shape: 'pane-3' })
@@ -55,6 +82,29 @@ const P = {
   blitting: false,
   shown: true,
   colorless: false,
+  /** How many pixels a cell of the picture holds. The /config row sets it at registration. */
+  pixels: 'quadrant' as PixelMode,
+  image: 'probing' as ImageState,
+  /** True while the last terminal render drew the probe. */
+  probeMounted: false,
+  /** Image frames refused in a row, each the first blit after a mount. */
+  imageDenies: 0,
+  /** The base64 bytes the image frames may still send: refilled each frame, IMAGE_BYTES_PER_S a second. */
+  imageBudget: IMAGE_BYTES_PER_S,
+  /** True once the tmux hint was shown. */
+  tmuxHinted: false,
+  /** True when /config allows images. A failure turns P.image off; a new /orrery probes again. */
+  imageAllowed: true,
+  /** The frame count at the last probe blit, so the probe asks at most once a second. */
+  probeTick: -SECOND_TICKS,
+  /** Which of PROBE_SOURCES the probe Image shows now. */
+  probeShown: 0,
+  /** The last image source sent, and the size it was made for: a render mounts it again rather than make a new one. */
+  lastImage: null as { columns: number; rows: number; png: string } | null,
+  /** What the mounted picture is: cells, or an image. */
+  kind: 'raster' as 'raster' | 'image',
+  /** The clock at the last frame, in ms; null until the first frame after an open or a pause. */
+  frameAt: null as number | null,
   /** The list width of the last render, so the once-a-second check builds the same text. */
   listW: 80,
   /** The text of the list at the last render, so the list redraws only when it changes. */
@@ -94,6 +144,8 @@ function resetPicture(): void {
   P.scene = createSceneState()
   P.snapshot = null
   P.lastCells = ''
+  P.lastImage = null
+  P.frameAt = null
   P.listKey = ''
   P.t = 0
 }
@@ -111,6 +163,11 @@ function demoStep(now: number): void {
 }
 
 const listText = (lines: Line[]) => lines.map((l) => l.map((s) => s.t).join('')).join('\n')
+
+/** The list under the header: the column names, then one line per agent. The render and the once-a-second check both use it. */
+export function listLines(s: Snapshot, now: number, width: number): Line[] {
+  return [columnHeaderLine(width), ...agentLines(s, now, width)]
+}
 
 /** Once a second: the demo data, whether the pane shows, the kept record, the list. */
 async function secondTick($: EngineInterface): Promise<void> {
@@ -137,23 +194,43 @@ async function secondTick($: EngineInterface): Promise<void> {
     $.ui.invalidate('ui.render')
     return
   }
+  await probeImage($).catch((err) => $.ui.log(`Agent Orrery image probe: ${message(err)}`, { to: 'debug' }))
   if (P.snapshot !== null) {
-    const key = listText([headerLine(P.snapshot, P.now, P.mode), ...agentLines(P.snapshot, P.now, P.listW)])
+    const key = listText([headerLine(P.snapshot, P.now, P.mode), ...listLines(P.snapshot, P.now, P.listW)])
     if (key !== P.listKey) $.ui.invalidate('ui.render')
   }
+}
+
+/** The seconds since the last frame, from the clock, and P.now set to the clock. */
+async function frameStep($: EngineInterface): Promise<number> {
+  const now = await $.clock.now()
+  const last = P.frameAt
+  P.frameAt = now
+  P.now = now
+  // The first frame after an open, a pause or a clock step back takes one tick.
+  if (last === null || now < last) return FRAME_S
+  return Math.min((now - last) / 1000, MAX_CATCH_UP_S)
 }
 
 /** One frame: step the world and repaint the raster when its cells changed. */
 async function frame($: EngineInterface): Promise<void> {
   P.ticks++
   if (P.ticks % SECOND_TICKS === 0) await secondTick($).catch((err) => $.ui.log(`Agent Orrery pane: ${message(err)}`, { to: 'debug' }))
-  if (!P.open || !P.shown) return
-  P.t += FRAME_S
-  P.now += FRAME_MS
-  P.world = stepWorld(P.world, FRAME_S)
+  if (!P.open || !P.shown) {
+    P.frameAt = null
+    return
+  }
+  const dt = await frameStep($)
+  P.t += dt
+  // The world steps by the real time since the last frame: a late or dropped tick does not slow the motion.
+  for (let left = dt; left > 0; left -= C.DT_MAX) P.world = stepWorld(P.world, Math.min(left, C.DT_MAX), ORBIT_SPEED)
   const size = P.size
   if (size === null || P.blitting) return
-  const f = renderScene(P.world, buildTree(P.world), { ...size, t: P.t, now: P.now, state: P.scene })
+  if (P.kind === 'image') {
+    await imageFrame($, size, dt)
+    return
+  }
+  const f = renderScene(P.world, buildTree(P.world), { ...size, t: P.t, now: P.now, state: P.scene, pixels: P.pixels })
   const cells = encodeCells(f.words)
   if (cells === P.lastCells) return
   P.blitting = true
@@ -164,12 +241,107 @@ async function frame($: EngineInterface): Promise<void> {
     // render replaced it meanwhile; the once-a-second tick then asks for a new render.
     if (res.deny !== undefined) {
       if (P.size === size) P.size = null
-    } else P.lastCells = cells
+    } else {
+      P.lastCells = cells
+      // The cells are up, so the pane shows: a good moment to ask whether images work.
+      if (P.image === 'probing') void probeImage($).catch((err) => $.ui.log(`Agent Orrery image probe: ${message(err)}`, { to: 'debug' }))
+    }
   } catch {
     if (P.size === size) P.size = null
   } finally {
     P.blitting = false
   }
+}
+
+/** The picture as a base64 PNG, for the Image source. */
+function imageSource(size: { columns: number; rows: number }): string {
+  const f = renderImage(P.world, buildTree(P.world), { ...size, t: P.t, now: P.now, state: P.scene })
+  return toBase64(encodePng(f.rgb, f.width, f.height))
+}
+
+/**
+ * The source a render mounts: the last frame sent when it fits this size, so a redraw of the list
+ * sends nothing new. Otherwise a new frame, paid from the byte budget like the loop's frames.
+ */
+function mountSource(size: { columns: number; rows: number }): string {
+  const last = P.lastImage
+  if (last !== null && last.columns === size.columns && last.rows === size.rows) return last.png
+  const png = imageSource(size)
+  P.imageBudget -= png.length
+  P.lastImage = { ...size, png }
+  return png
+}
+
+/** A blit refusal that says nothing about images: no surface is attached. */
+const isNeutralDeny = (deny: string) => deny.startsWith('no-surface')
+
+/** One image frame: within the byte budget, send the next picture. */
+async function imageFrame($: EngineInterface, size: { columns: number; rows: number }, dt: number): Promise<void> {
+  P.imageBudget = Math.min(IMAGE_BYTES_PER_S, P.imageBudget + IMAGE_BYTES_PER_S * dt)
+  // An over-budget frame waits; the budget refills while the world moves on.
+  if (P.imageBudget <= 0) return
+  const png = imageSource(size)
+  P.imageBudget -= png.length
+  P.blitting = true
+  try {
+    const res = await $.ui.blit({ requestId: PANE, key: IMAGE_KEY, source: { png }, columns: size.columns, rows: size.rows })
+    if (res.deny === undefined) {
+      P.imageDenies = 0
+      P.lastImage = { ...size, png }
+      return
+    }
+    // A newer render replaced the mount while the blit waited (a resize, or a switch to cells):
+    // the refusal is about the old mount, not about images.
+    if (P.size !== size) return
+    // Refused. The next blit waits for a new render, so each refusal counted is the first after a mount.
+    P.size = null
+    if (res.fix === 'tmux-passthrough') {
+      // tmux holds images back: draw cells, and keep probing in case passthrough is turned on.
+      showTmuxHint($)
+      P.image = 'probing'
+      $.ui.invalidate('ui.render')
+      return
+    }
+    if (isNeutralDeny(res.deny)) return
+    // A hidden or unplaced pane refuses blits too: that says nothing about images.
+    const pane = (await $.ui.panes()).find((x) => x.id === PANE)
+    if (!pane?.isShown || !pane.isPlaced) return
+    // The probe or a tmux refusal may have moved the state while the panes were read.
+    if (P.image !== 'on') return
+    P.imageDenies++
+    if (P.imageDenies >= IMAGE_DENIES_MAX) {
+      // Images did not show here: draw cells for the rest of the session.
+      P.image = 'off'
+      $.ui.log(`Agent Orrery: image frames refused (${res.deny}); the pane draws cells`, { to: 'debug' })
+      $.ui.invalidate('ui.render')
+    }
+  } catch {
+    if (P.size === size) P.size = null
+  } finally {
+    P.blitting = false
+  }
+}
+
+function showTmuxHint($: EngineInterface): void {
+  if (P.tmuxHinted) return
+  P.tmuxHinted = true
+  $.ui.toast('Agent Orrery: tmux holds back the picture. Turn on allow-passthrough and focus-events in tmux to see it as pixels.', { timeoutMs: 10000 })
+}
+
+/** Once a second while probing: ask the terminal to take the one-pixel probe Image. */
+async function probeImage($: EngineInterface): Promise<void> {
+  if (P.image !== 'probing' || !P.probeMounted || P.ticks - P.probeTick < SECOND_TICKS) return
+  P.probeTick = P.ticks
+  // Send the source the probe does not show; it shows that one only once a blit is taken.
+  const next = 1 - P.probeShown
+  const res = await $.ui.blit({ requestId: PANE, key: PROBE_KEY, source: PROBE_SOURCES[next]! })
+  if (res.deny === undefined) {
+    P.probeShown = next
+    P.image = 'on'
+    P.imageDenies = 0
+    $.ui.invalidate('ui.render')
+  } else if (res.fix === 'tmux-passthrough') showTmuxHint($)
+  // Another refusal keeps the cells; the probe asks again in a second.
 }
 
 function startLoop($: EngineInterface): void {
@@ -193,7 +365,9 @@ function stopPane(): void {
   P.open = false
   P.timer?.cancel()
   P.timer = null
+  P.frameAt = null
   P.size = null
+  P.probeMounted = false
   poll?.idle()
 }
 
@@ -209,6 +383,11 @@ export async function openPane($: EngineInterface, mode: PaneMode, colorless: bo
   const now = await $.clock.now()
   const same = P.open && P.mode === mode
   if (!same) resetPicture()
+  // A new /orrery asks again whether images work, after a failure or a tmux change.
+  if (P.imageAllowed && P.image === 'off') {
+    P.image = 'probing'
+    P.imageDenies = 0
+  }
   P.mode = mode
   P.colorless = colorless
   P.now = now
@@ -237,6 +416,7 @@ export async function openPane($: EngineInterface, mode: PaneMode, colorless: bo
   await update($, paneAtom, (p) => ({ ...p, open: true, mode, demoT0: mode === 'demo' ? P.demoT0 : null, colorless }))
   // Start the loop only now: its once-a-second check closes a pane that $.ui.panes() does not list.
   P.ticks = 0
+  P.probeTick = -SECOND_TICKS
   startLoop($)
   // Tell the other agent visualizers that this one is now in front, once it shows.
   P.announced = false
@@ -257,19 +437,24 @@ export function layout(columns: number, bodyRows: number, agents: number, placem
     const rows = Math.max(6, Math.min(inline ? 16 : 60, bodyRows - header))
     return { side: true, raster: { columns: columns - listW - 2, rows }, listW }
   }
-  const listRows = agents + 1
+  // The column names, one line per agent, and one spare row.
+  const listRows = agents + 2
   const room = bodyRows - header - listRows - 1
   const rows = Math.max(6, Math.min(Math.ceil(columns * 0.5), inline ? 14 : 60, room))
   return { side: false, raster: { columns, rows }, listW: columns }
 }
 
-export function registerPane(on: On, control: PollControl): void {
+export function registerPane(on: On, control: PollControl, pixels: PixelMode = 'quadrant', images = true): void {
   poll = control
+  P.pixels = pixels
+  P.imageAllowed = images
+  P.image = images ? 'probing' : 'off'
 
   on('ui.render', { component: 'Pane', requestId: PANE }, async ($, e) => {
     const els = $.ui.resolve(e)
     const { Box, Text } = els
     const Raster = 'Raster' in els ? els.Raster : undefined
+    const Image = 'Image' in els ? els.Image : undefined
     const s = P.snapshot
     const now = P.now
     const bodyColumns = e.props.bodyColumns
@@ -279,7 +464,7 @@ export function registerPane(on: On, control: PollControl): void {
     const drawsPicture = Raster !== undefined && !P.colorless && L.raster.columns >= 8
     const listW = drawsPicture ? L.listW : bodyColumns
     P.listW = listW
-    const lines: Line[] = s === null ? [] : agentLines(s, now, listW)
+    const lines: Line[] = s === null ? [] : listLines(s, now, listW)
     const header: Line = s === null ? [{ t: '☉ AGENT ORRERY', bold: true }, { t: '  waiting for the first snapshot', dim: true }] : headerLine(s, now, P.mode)
     if (s !== null) P.listKey = listText([header, ...lines])
     const span = (x: Line[number], i: number) => (
@@ -295,7 +480,10 @@ export function registerPane(on: On, control: PollControl): void {
     // One size for the blits: only the terminal, the surface with Raster, may change it.
     const isTerminal = e.surface === 'terminal'
     if (!drawsPicture) {
-      if (isTerminal) P.size = null
+      if (isTerminal) {
+        P.size = null
+        P.probeMounted = false
+      }
       return (
         <Box flexDirection="column">
           {line(header, -1)}
@@ -303,17 +491,37 @@ export function registerPane(on: On, control: PollControl): void {
         </Box>
       )
     }
-    const size = { columns: Math.min(512, L.raster.columns), rows: Math.min(256, L.raster.rows) }
-    const f = renderScene(P.world, buildTree(P.world), { ...size, t: P.t, now: P.now, state: P.scene })
-    const cells = encodeCells(f.words)
-    if (isTerminal) {
+    const useImage = isTerminal && Image !== undefined && P.image === 'on'
+    let picture
+    if (useImage) {
+      const size = { columns: Math.min(IMAGE_MAX_CELLS, L.raster.columns), rows: Math.min(IMAGE_MAX_CELLS, L.raster.rows) }
       P.size = size
-      P.lastCells = cells
+      P.kind = 'image'
+      P.probeMounted = false
+      picture = <Image key={IMAGE_KEY} columns={size.columns} rows={size.rows} source={{ png: mountSource(size) }} alt=" " />
+    } else {
+      const size = { columns: Math.min(512, L.raster.columns), rows: Math.min(256, L.raster.rows) }
+      const f = renderScene(P.world, buildTree(P.world), { ...size, t: P.t, now: P.now, state: P.scene, pixels: P.pixels })
+      const cells = encodeCells(f.words)
+      if (isTerminal) {
+        P.size = size
+        P.kind = 'raster'
+        P.lastCells = cells
+      }
+      picture = <Raster key={RASTER_KEY} columns={size.columns} rows={size.rows} cells={cells} />
     }
-    const picture = <Raster key={RASTER_KEY} columns={size.columns} rows={size.rows} cells={cells} />
+    // While probing, a one-pixel Image at the end of the header asks whether this terminal shows images.
+    const probes = isTerminal && Image !== undefined && P.image === 'probing'
+    if (isTerminal) P.probeMounted = probes
+    const top = probes && Image !== undefined ? (
+      <Box flexDirection="row">
+        {line(header, -1)}
+        <Image key={PROBE_KEY} columns={1} rows={1} source={PROBE_SOURCES[P.probeShown]!} alt=" " />
+      </Box>
+    ) : line(header, -1)
     return (
       <Box flexDirection="column">
-        {line(header, -1)}
+        {top}
         {L.side ? (
           <Box flexDirection="row">
             {picture}
@@ -391,6 +599,7 @@ export async function resumePane($: EngineInterface): Promise<void> {
   P.announced = true
   if (P.mode === 'demo') demoStep(now)
   P.ticks = 0
+  P.probeTick = -SECOND_TICKS
   startLoop($)
   $.ui.invalidate('ui.render')
 }
