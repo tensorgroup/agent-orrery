@@ -7,7 +7,9 @@ import { mulberry32 } from '../sim/hash'
 /** The demo loops after 5 minutes. */
 export const DEMO_LOOP_MS = 300_000
 const FORM_S = 2
-const RESUME_GAP_S = 20
+export const RESUME_GAP_S = 8
+/** The live plugin drops an ended agent this long after its end. */
+const DROP_AFTER_S = 10
 const SUN_FALL_FROM = 285
 
 type Spec = {
@@ -24,7 +26,7 @@ type Spec = {
   window: number
   /** The agent ends at this second with this status. */
   end?: { at: number; status: Status }
-  /** The agent resumes 20 seconds after it ended. */
+  /** The agent resumes RESUME_GAP_S seconds after it ended. */
   resumes?: boolean
   /** From this second, the agent waits for its children. */
   waitFrom?: number
@@ -96,6 +98,9 @@ export function demoSnapshot(seed: number, elapsedMs: number, t0: number): Snaps
     else if (sp.waitFrom !== undefined && lt >= sp.waitFrom) status = 'waiting-children'
     else status = 'running'
     total += tokens
+    // The live plugin drops an ended row after 10 s. The cost keeps its tokens.
+    const endAt = ended ? sp.end!.at : finished ? sp.finalAt! : null
+    if (endAt !== null && lt >= endAt + DROP_AFTER_S) return
     agents.push({
       id: tag(sp.id, loop),
       parentId: sp.parentId === null ? null : tag(sp.parentId, loop),

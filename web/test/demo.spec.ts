@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { AgentRow, Snapshot } from '../../plugin/contract/snapshot'
-import { createDemo, createLoadFixture, demoSnapshot, DEMO_LOOP_MS } from '../src/data/demo'
+import { createDemo, createLoadFixture, demoSnapshot, DEMO_LOOP_MS, RESUME_GAP_S } from '../src/data/demo'
 
 const T0 = 1_800_000_000_000
 const all = (seed: number, stepS = 1): Snapshot[] => {
@@ -34,13 +34,13 @@ describe('demo snapshots', () => {
     expect(main).toMatchObject({ parentId: null, model: 'claude-opus-5-5', effort: 'high' })
   })
 
-  it('has 6 planets, 8 moons on 3 planets, and a moon of a moon', () => {
+  it('has 5 planets, 6 moons on 3 planets at 200 s', () => {
     const last = demoSnapshot(1, 200_000, T0)
     const byId = new Map(last.agents.map((a) => [a.id, a]))
     const planets = last.agents.filter((a) => a.parentId === 'main')
     const moons = last.agents.filter((a) => a.parentId !== null && a.parentId !== 'main')
-    expect(planets).toHaveLength(6)
-    expect(moons).toHaveLength(8)
+    expect(planets).toHaveLength(5)
+    expect(moons).toHaveLength(6)
     expect(new Set(moons.filter((m) => byId.get(m.parentId!)!.parentId === 'main').map((m) => m.parentId)).size).toBe(3)
   })
 
@@ -62,7 +62,7 @@ describe('demo snapshots', () => {
       for (const a of snap.agents) {
         if (a.status === 'done' && !endedAt.has(a.id)) endedAt.set(a.id, s)
         else if (a.status === 'running' && endedAt.has(a.id)) {
-          expect(s - endedAt.get(a.id)!).toBe(20)
+          expect(s - endedAt.get(a.id)!).toBe(RESUME_GAP_S)
           expect(a.endedAt).toBeNull()
           resumed++
           endedAt.delete(a.id)
@@ -70,6 +70,33 @@ describe('demo snapshots', () => {
       }
     }
     expect(resumed).toBe(1)
+  })
+
+  it('drops m2 10 s after it failed', () => {
+    const at = (s: number) => demoSnapshot(1, s * 1000, T0).agents.find((a) => a.id.startsWith('m2'))
+    expect(at(95)?.status).toBe('failed')
+    expect(at(101)).toBeUndefined()
+  })
+
+  it('keeps the revive path of p4', () => {
+    const at = (s: number) => demoSnapshot(1, s * 1000, T0).agents.find((a) => a.id.startsWith('p4'))
+    expect(at(85)).toBeDefined()
+    expect(at(89)?.status).toBe('running')
+  })
+
+  it('never shows a row 10 s or more after it ended', () => {
+    for (const snap of all(1))
+      for (const a of snap.agents)
+        if (a.endedAt !== null) expect(snap.t - a.endedAt, a.id).toBeLessThan(10_000)
+  })
+
+  it('never lowers the session cost inside a loop, before the sun falls', () => {
+    let prev = -1
+    for (let s = 0; s <= 285; s++) {
+      const c = demoSnapshot(1, s * 1000, T0).session.costUsd!
+      expect(c, `${s} s`).toBeGreaterThanOrEqual(prev)
+      prev = c
+    }
   })
 
   it('shows a waiting body and an idle body at 180 s', () => {
