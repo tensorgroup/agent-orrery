@@ -51,12 +51,15 @@ li[data-status='failed'] > .row .status { color: var(--bad); }
   padding: 6px 10px; border: 1px solid #2a3346; border-radius: 6px;
   background: rgba(18, 23, 34, 0.88); font-size: 12px; line-height: 1.35;
 }
-#key h2 { display: inline; margin: 0; font-size: 12px; }
 #key summary { cursor: pointer; }
 #key ul { list-style: none; margin: 4px 0 0; padding: 0; }
 #key li { margin: 2px 0; }
 #key li b { color: var(--accent); font-weight: 600; }
-#key .key-note { margin: 6px 0 0; color: var(--bad); }
+#key .key-note { margin: 6px 0 0; color: var(--dim); }
+@media (max-width: 640px) {
+  main { grid-template-rows: minmax(240px, 1fr) auto minmax(120px, 35vh); }
+  #key { position: static; grid-column: 1; max-width: none; max-height: 30vh; margin: 0; border-radius: 0; border-width: 1px 0; }
+}
 .orrery-label {
   white-space: nowrap; pointer-events: none; padding: 1px 4px; border-radius: 3px;
   background: rgba(11, 14, 20, 0.62); text-shadow: 0 0 3px #000; font: 11px/1.25 system-ui, sans-serif;

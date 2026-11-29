@@ -13,6 +13,7 @@ const ROOT = fileURLToPath(new URL('..', import.meta.url))
 const BRIDGE = join(ROOT, 'plugin', 'bridge', 'server.mjs')
 const DIST = join(ROOT, 'plugin', 'web', 'dist')
 const SHOT = join(ROOT, 'test-results', 'smoke.png')
+const SHOTS = join(ROOT, 'test-results')
 const T0 = 1_800_000_000_000
 
 const GL_ARGS = process.platform === 'darwin' ? ['--use-angle=metal'] : ['--enable-unsafe-swiftshader']
@@ -133,6 +134,77 @@ async function partB(browser, bridge) {
   console.log(`  ok: screenshot at ${SHOT}`)
 }
 
+const boxes = (page) =>
+  page.evaluate(() => {
+    const r = (sel) => {
+      const e = document.querySelector(sel)
+      if (!e) return null
+      const b = e.getBoundingClientRect()
+      return { x: b.x, y: b.y, w: b.width, h: b.height }
+    }
+    return { stage: r('#stage'), key: r('#key'), tree: r('#tree'), controls: r('#controls') }
+  })
+const overlap = (a, b) => a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h
+const fmt = (b) => JSON.stringify(b)
+
+async function partC(browser, bridge) {
+  console.log('Part C: key panel and narrow layout')
+  mkdirSync(SHOTS, { recursive: true })
+  const open = async (viewport) => {
+    const page = await browser.newPage({ viewport })
+    watch(page, `C ${viewport.width}`)
+    await page.goto(`http://127.0.0.1:${bridge.port}/?demo=1&clock=fixed&seed=1&t=180`)
+    await page.waitForFunction(() => document.querySelectorAll('#tree li[role="treeitem"]').length >= 2, undefined, { timeout: 20_000 })
+    await page.waitForTimeout(1500)
+    return page
+  }
+
+  const narrow = await open({ width: 640, height: 800 })
+  if (!(await narrow.locator('#key details').evaluate((d) => d.open))) fail('the key is not open')
+  const n = await boxes(narrow)
+  await narrow.screenshot({ path: join(SHOTS, 'narrow.png') })
+  if (n.stage.h < 240) fail(`narrow: the stage is ${n.stage.h}px high, need 240 or more: ${fmt(n)}`)
+  if (overlap(n.key, n.tree)) fail(`narrow: the key and the tree overlap: ${fmt(n)}`)
+  if (overlap(n.controls, n.key)) fail(`narrow: the controls and the key overlap: ${fmt(n)}`)
+  const last = narrow.locator('#tree li[role="treeitem"]').last()
+  await last.scrollIntoViewIfNeeded()
+  await last.locator('> .row').click({ timeout: 5000 })
+  if ((await last.getAttribute('aria-selected')) !== 'true') fail('narrow: a click on the last tree row does not select it')
+  await narrow.close()
+  console.log('  ok: at 640 px the stage, the key and the tree stay apart and the tree works')
+
+  const wide = await open({ width: 1280, height: 800 })
+  const w = await boxes(wide)
+  await wide.screenshot({ path: join(SHOTS, 'wide.png') })
+  const inside = w.key.x >= w.stage.x && w.key.y >= w.stage.y && w.key.x + w.key.w <= w.stage.x + w.stage.w && w.key.y + w.key.h <= w.stage.y + w.stage.h
+  if (!inside) fail(`wide: the key is not inside the stage: ${fmt(w)}`)
+  await wide.close()
+  console.log('  ok: at 1280 px the key is inside the stage')
+
+  const snap = await socketPost(bridge.socket, '/snapshot', { ...fixture(), session: { ...fixture().session, depthLimit: 1 } })
+  if (snap.status !== 204) fail(`snapshot post gave ${snap.status}`)
+  const pc = JSON.parse((await socketPost(bridge.socket, '/pair-code')).text)
+  const live = await browser.newPage({ viewport: { width: 640, height: 800 } })
+  watch(live, 'C live')
+  await live.goto(`http://127.0.0.1:${bridge.port}/#pair=${pc.code}`)
+  await live.waitForSelector('#key .key-note', { timeout: 20_000 })
+  const colors = await live.evaluate(() => ({
+    note: getComputedStyle(document.querySelector('#key .key-note')).color,
+    dim: (() => {
+      const s = document.createElement('span')
+      s.style.color = 'var(--dim)'
+      document.body.append(s)
+      const c = getComputedStyle(s).color
+      s.remove()
+      return c
+    })(),
+  }))
+  await live.screenshot({ path: join(SHOTS, 'depth.png') })
+  if (colors.note !== colors.dim) fail(`the depth note is ${colors.note}, need the dim color ${colors.dim}`)
+  await live.close()
+  console.log('  ok: the depth note uses the dim color')
+}
+
 async function main() {
   console.log('Build')
   const b = spawnSync('npm', ['run', 'build'], { cwd: ROOT, stdio: 'inherit' })
@@ -142,6 +214,7 @@ async function main() {
   cleanups.push(() => browser.close())
   await partA(browser, bridge)
   await partB(browser, bridge)
+  await partC(browser, bridge)
   if (errors.length) fail(`browser errors:\n${errors.join('\n')}`)
 }
 
