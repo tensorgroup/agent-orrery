@@ -405,16 +405,20 @@ async function clearSession($: EngineInterface): Promise<void> {
 
 /**
  * The opener command. On Linux, xdg-open can run the browser in the foreground as the child,
- * and the host stops that child at a reload. So run it in its own session when setsid is there.
+ * and the host stops that child at a reload. So run it in its own session when `setsid -f` works.
+ * The spawn has no stdio option, so `sh` closes the opener's stdio: a browser that stays in the
+ * foreground then holds no pipe of the spawn. The target is `$1`. The shell never parses it.
  */
-export function openerArgv(target: string, sysname: string, hasSetsid: boolean): string[] {
+export function openerArgv(target: string, sysname: string, hasSetsidF: boolean): string[] {
   if (sysname === 'Darwin') return ['open', target]
-  return hasSetsid ? ['setsid', '-f', 'xdg-open', target] : ['xdg-open', target]
+  const opener = hasSetsidF ? 'setsid -f xdg-open' : 'xdg-open'
+  return ['sh', '-c', `exec ${opener} "$1" </dev/null >/dev/null 2>&1`, 'orrery-open', target]
 }
 
+/** True only when `setsid -f` works. A BusyBox setsid is on PATH but has no -f: it exits 1. */
 async function hasSetsid($: EngineInterface): Promise<boolean> {
   try {
-    return (await $.process.run(['sh', '-c', 'command -v setsid'])).exitCode === 0
+    return (await $.process.run(['sh', '-c', 'setsid -f true'])).exitCode === 0
   } catch {
     return false
   }

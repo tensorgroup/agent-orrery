@@ -19,7 +19,7 @@ type WorldOptions = {
   snapshotStatus?: number | 'error'
   /** What POST /pair-code gives. 'error' is a connection error. */
   pairCode?: 'ok' | 'error' | number
-  /** Whether `command -v setsid` finds setsid. */
+  /** Whether `setsid -f true` exits 0. A BusyBox setsid has no -f and exits 1. */
   setsid?: boolean
   /** Whether the old temp socket folder is there (the `test -d` check). */
   oldFolder?: boolean
@@ -69,7 +69,7 @@ function world(on: On, opts: WorldOptions = {}) {
     runs.push([...e.argv])
     stdins.push({ argv: [...e.argv], stdin: e.init?.stdin })
     const ok = (code: number) => ({ value: { exitCode: code, stdout: '', stderr: '', isStdoutTruncated: false, isStderrTruncated: false } })
-    if (e.argv[0] === 'sh' && e.argv[2] === 'command -v setsid') return ok(opts.setsid ? 0 : 1)
+    if (e.argv[0] === 'sh' && e.argv[2] === 'setsid -f true') return ok(opts.setsid ? 0 : 1)
     if (e.argv[0] === 'sh' && e.argv[2]?.startsWith('test -d')) return ok(opts.oldFolder ? 0 : 1)
     if (e.argv[0] === 'node') {
       if (opts.node === 'missing') throw new Error('spawn node ENOENT')
@@ -288,20 +288,48 @@ test('/orrery opens the file with open on Darwin', async ($, on) => {
   expect(w.openers().map(s => s.argv)).toEqual([['open', w.writes()[0]!.argv[4]]])
 })
 
-test('/orrery on Linux runs xdg-open detached with setsid when setsid is there', async ($, on) => {
+const WITH_SETSID = 'exec setsid -f xdg-open "$1" </dev/null >/dev/null 2>&1'
+const NO_SETSID = 'exec xdg-open "$1" </dev/null >/dev/null 2>&1'
+
+test('/orrery on Linux runs xdg-open detached with setsid -f, with its stdio closed', async ($, on) => {
   const w = world(on, { sysname: 'Linux', setsid: true })
   await $.session.start(START)
   await orrery($)
   await w.clock.settle()
-  expect(w.openers().map(s => s.argv)).toEqual([['setsid', '-f', 'xdg-open', w.writes()[0]!.argv[4]]])
+  expect(w.runs).toContainEqual(['sh', '-c', 'setsid -f true'])
+  expect(w.openers().map(s => s.argv)).toEqual([['sh', '-c', WITH_SETSID, 'orrery-open', w.writes()[0]!.argv[4]]])
 })
 
-test('/orrery on Linux uses plain xdg-open when there is no setsid', async ($, on) => {
+test('/orrery on Linux uses plain xdg-open, with its stdio closed, when setsid -f fails', async ($, on) => {
+  // A BusyBox setsid is on PATH but has no -f: `setsid -f true` exits 1.
   const w = world(on, { sysname: 'Linux', setsid: false })
   await $.session.start(START)
   await orrery($)
   await w.clock.settle()
-  expect(w.openers().map(s => s.argv)).toEqual([['xdg-open', w.writes()[0]!.argv[4]]])
+  expect(w.runs).toContainEqual(['sh', '-c', 'setsid -f true'])
+  expect(w.openers().map(s => s.argv)).toEqual([['sh', '-c', NO_SETSID, 'orrery-open', w.writes()[0]!.argv[4]]])
+})
+
+const ODD_DATA = `/tmp/a b'c"d$(touch x)`
+
+for (const setsid of [true, false]) {
+  test(`/orrery on Linux passes a target with a space, a quote and $(...) unchanged as $1 (setsid -f: ${setsid})`, async ($, on) => {
+    const w = world(on, { sysname: 'Linux', setsid, data: ODD_DATA })
+    await $.session.start(START)
+    await orrery($)
+    await w.clock.settle()
+    const path = w.writes()[0]!.argv[4]!
+    expect(path.startsWith(`${ODD_DATA}/run/`)).toBe(true)
+    expect(w.openers().map(s => s.argv)).toEqual([['sh', '-c', setsid ? WITH_SETSID : NO_SETSID, 'orrery-open', path]])
+  })
+}
+
+test('/orrery on Darwin does not probe setsid', async ($, on) => {
+  const w = world(on, { sysname: 'Darwin', setsid: true })
+  await $.session.start(START)
+  await orrery($)
+  await w.clock.settle()
+  expect(w.runs.some(r => r[0] === 'sh' && r[2]?.includes('setsid'))).toBe(false)
 })
 
 test('/orrery is terminal-only', async ($, on) => {
