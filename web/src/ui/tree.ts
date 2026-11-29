@@ -58,10 +58,11 @@ function attach(root: HTMLElement, st: State): void {
       st.onSelect(li.dataset.id!)
       return
     }
-    if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return
+    if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(e.key)) return
     e.preventDefault()
     const all = visibleRows(st.ul)
-    const next = all[all.indexOf(li) + (e.key === 'ArrowDown' ? 1 : -1)]
+    const next =
+      e.key === 'Home' ? all[0] : e.key === 'End' ? all[all.length - 1] : all[all.indexOf(li) + (e.key === 'ArrowDown' ? 1 : -1)]
     if (next) {
       for (const r of all) r.tabIndex = r === next ? 0 : -1
       next.focus()
@@ -103,6 +104,24 @@ export function renderTree(
     else kids.set(key, [a])
   }
 
+  // Remove the rows of departed agents first, so a row that stays is not moved.
+  // If the focused row goes, pick its neighbor: the next row, else the previous, else the parent.
+  const before = visibleRows(st.ul)
+  let focusRow = before.find((r) => r === document.activeElement) ?? null
+  if (focusRow && !ids.has(focusRow.dataset.id!)) {
+    const keep = (r: HTMLLIElement) => ids.has(r.dataset.id!)
+    const i = before.indexOf(focusRow)
+    const parent = focusRow.parentElement?.closest<HTMLLIElement>('li[role="treeitem"]') ?? null
+    focusRow =
+      before.slice(i + 1).find(keep) ?? before.slice(0, i).reverse().find(keep) ?? (parent && keep(parent) ? parent : null)
+  }
+  for (const [id, li] of st.rows) {
+    if (!ids.has(id)) {
+      li.remove()
+      st.rows.delete(id)
+    }
+  }
+
   const seen = new Set<string>()
   const place = (ul: HTMLElement, list: AgentRow[]) => {
     list.forEach((a, i) => {
@@ -129,9 +148,12 @@ export function renderTree(
     }
   }
 
-  // One tab stop: the selected row, else the focused row, else the first row.
+  // Put focus back on the remembered row, but only if it is not focused already.
+  if (focusRow && focusRow.isConnected && document.activeElement !== focusRow) focusRow.focus({ preventScroll: true })
+
+  // One tab stop: the focused row, else the selected row, else the first row.
   const rows = visibleRows(st.ul)
   const focused = rows.find((r) => r === document.activeElement)
-  const stop = rows.find((r) => r.dataset.id === selectedId) ?? focused ?? rows[0]
+  const stop = focused ?? rows.find((r) => r.dataset.id === selectedId) ?? rows[0]
   for (const r of rows) r.tabIndex = r === stop ? 0 : -1
 }

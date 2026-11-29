@@ -115,4 +115,62 @@ describe('renderTree', () => {
     renderTree(root, emptySession(1), null, () => {})
     expect(root.querySelectorAll('li')).toHaveLength(0)
   })
+
+  it('focused row keeps focus when an earlier sibling drops', () => {
+    const root = mount()
+    renderTree(root, snap([row('main', null), row('p1', 'main'), row('p2', 'main')]), null, () => {})
+    const p2 = root.querySelector<HTMLLIElement>('li[data-id="p2"]')!
+    p2.focus()
+    expect(document.activeElement).toBe(p2)
+    const spy = vi.spyOn(HTMLElement.prototype, 'insertBefore')
+    renderTree(root, snap([row('main', null), row('p2', 'main')]), null, () => {})
+    const moved = spy.mock.calls.some((c) => c[0] === p2)
+    spy.mockRestore()
+    expect(moved).toBe(false)
+    expect(document.activeElement).toBe(p2)
+  })
+
+  it('focus moves to a neighbor when the focused row drops', () => {
+    const root = mount()
+    renderTree(root, snap([row('main', null), row('p1', 'main'), row('p2', 'main')]), null, () => {})
+    root.querySelector<HTMLLIElement>('li[data-id="p1"]')!.focus()
+    renderTree(root, snap([row('main', null), row('p2', 'main')]), null, () => {})
+    expect((document.activeElement as HTMLElement).dataset.id).toBe('p2')
+    // No next row: focus goes to the previous row.
+    renderTree(root, snap([row('main', null), row('p2', 'main'), row('p3', 'main')]), null, () => {})
+    root.querySelector<HTMLLIElement>('li[data-id="p3"]')!.focus()
+    renderTree(root, snap([row('main', null), row('p2', 'main')]), null, () => {})
+    expect((document.activeElement as HTMLElement).dataset.id).toBe('p2')
+    // Only the parent is left.
+    renderTree(root, snap([row('main', null)]), null, () => {})
+    expect((document.activeElement as HTMLElement).dataset.id).toBe('main')
+  })
+
+  it('redraw keeps the tab stop on the focused row', () => {
+    const root = mount()
+    const data = snap([row('main', null), row('p1', 'main'), row('p2', 'main')])
+    renderTree(root, data, 'p1', () => {})
+    const p1 = root.querySelector<HTMLLIElement>('li[data-id="p1"]')!
+    const p2 = root.querySelector<HTMLLIElement>('li[data-id="p2"]')!
+    p2.focus()
+    renderTree(root, data, 'p1', () => {})
+    expect(p2.tabIndex).toBe(0)
+    expect(p1.tabIndex).toBe(-1)
+  })
+
+  it('End and Home move focus and the tab stop', () => {
+    const root = mount()
+    renderTree(root, snap([row('main', null), row('p1', 'main'), row('p2', 'main')]), null, () => {})
+    const main = root.querySelector<HTMLLIElement>('li[data-id="main"]')!
+    const last = root.querySelector<HTMLLIElement>('li[data-id="p2"]')!
+    main.focus()
+    main.dispatchEvent(new KeyboardEvent('keydown', { key: 'End', bubbles: true, cancelable: true }))
+    expect(document.activeElement).toBe(last)
+    expect(last.tabIndex).toBe(0)
+    expect(main.tabIndex).toBe(-1)
+    last.dispatchEvent(new KeyboardEvent('keydown', { key: 'Home', bubbles: true, cancelable: true }))
+    expect(document.activeElement).toBe(main)
+    expect(main.tabIndex).toBe(0)
+    expect(last.tabIndex).toBe(-1)
+  })
 })
