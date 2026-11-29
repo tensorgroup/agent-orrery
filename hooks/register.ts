@@ -33,9 +33,15 @@ type Up = { port: number; socket: string }
 type Ready = Up & { rotated: boolean }
 type Child = { stream: HookStream<ProcessSpawnChunk, ProcessSpawnResult>; ended: Promise<void> }
 
-/** What the module keeps. A reload starts it over. $.state keeps the rest. */
+/**
+ * What the module keeps. A reload starts it over. $.state keeps the rest.
+ * $.state is per session, and /clear starts a new session. The module and its bridge
+ * stay, so the module keeps its own copy of the bridge record to write into the new session.
+ */
 const S = {
   up: null as Up | null,
+  /** The record of the bridge that runs. It is set with S.up and is null when S.up is null. */
+  record: null as BridgeState | null,
   starting: null as Promise<Up> | null,
   child: null as Child | null,
   poll: null as Timer | null,
@@ -167,6 +173,7 @@ async function stopChild($: EngineInterface): Promise<void> {
 /** The bridge is gone, or must not be used. Stop the poll. A later /orrery starts it again. */
 function markDown(): void {
   S.up = null
+  S.record = null
   S.poll?.cancel()
   S.poll = null
   // A new bridge gets its first snapshot at once.
@@ -230,7 +237,7 @@ function spawnBridge($: EngineInterface, env: Record<string, string>, socket: st
   })
 }
 
-async function startBridge($: EngineInterface): Promise<Up> {
+async function startBridge($: EngineInterface): Promise<{ up: Up; record: BridgeState }> {
   const saved = await read($, bridgeAtom)
   const env = await $.process.hookEnv()
   const id = saved.id ?? hex(4)
@@ -248,7 +255,8 @@ async function startBridge($: EngineInterface): Promise<Up> {
   }
   const up = { port: ready.port, socket: ready.socket }
   await update($, bridgeAtom, b => ({ ...b, port: up.port, socket: up.socket }))
-  return up
+  // The bridge is wanted when it starts: /orrery or a saved wanted record starts it.
+  return { up, record: { wanted: true, id, port: up.port, socket: up.socket, secret } }
 }
 
 /** Start the bridge once. Overlapping calls share one start. */
@@ -257,8 +265,9 @@ function ensureBridge($: EngineInterface): Promise<Up> {
   if (S.starting !== null) return S.starting
   const starting = (async () => {
     try {
-      const up = await startBridge($)
+      const { up, record } = await startBridge($)
       S.up = up
+      S.record = record
       // The bridge stops 30 s after its start with no snapshot, so send the first one now.
       await tick($)
       if (S.up === null) throw new Error('it did not take the first snapshot')
@@ -321,7 +330,28 @@ async function send($: EngineInterface, up: Up, snapshot: Snapshot): Promise<boo
   }
 }
 
+const sameRecord = (a: BridgeState, b: BridgeState): boolean =>
+  a.wanted === b.wanted && a.id === b.id && a.port === b.port && a.socket === b.socket && a.secret === b.secret
+
+/**
+ * Write the record of the running bridge into $.state when the saved record is not the same.
+ * After /clear the new session has no record, so a reload would not start the bridge again.
+ * A failure is ignored: the next tick tries again.
+ */
+async function keepRecord($: EngineInterface): Promise<void> {
+  const record = S.record
+  if (record === null) return
+  try {
+    if (sameRecord(await read($, bridgeAtom), record)) return
+    // Read S.record again: the bridge can stop while the read waits.
+    await update($, bridgeAtom, b => S.record ?? b)
+  } catch (err) {
+    $.ui.log(`Agent Orrery did not keep its bridge record: ${message(err)}`, { to: 'debug' })
+  }
+}
+
 async function publishNext($: EngineInterface): Promise<void> {
+  await keepRecord($)
   const [usage, agents, limits, main, model, now] = await Promise.all([
     $.session.usage(), $.agent.list(), $.agent.limits(), read($, mainAtom), $.session.model(), $.clock.now(),
   ])

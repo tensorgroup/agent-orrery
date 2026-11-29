@@ -43,6 +43,10 @@ function world(on: On, opts: WorldOptions = {}) {
   const hold: { snapshot: Promise<void> | null } = { snapshot: null }
   const bridges = [...(opts.bridges ?? [])]
   let bridgeCount = 0
+  /** The aborts of the bridges that run. killBridges ends them, as the host does at a reload. */
+  const kills: Array<() => void> = []
+  /** The state of a new session, after newSession. Then it answers state.get and state.set, not the kit. */
+  let session: Map<string, { value: unknown; version: number }> | null = null
 
   on('command.register', (_, e) => {
     commands.push({ ...e })
@@ -93,7 +97,10 @@ function world(on: On, opts: WorldOptions = {}) {
       yield { stream: 'stderr' as const, text: 'orrery bridge: listening\n' }
       yield { stream: 'stdout' as const, text: line.slice(10) + '\n' }
     }
-    await new Promise<void>(r => next.signal.addEventListener('abort', () => r()))
+    await new Promise<void>(r => {
+      next.signal.addEventListener('abort', () => r())
+      kills.push(r)
+    })
     stopped.push(index)
     return { value: { code: null, signal: 'SIGTERM' } }
   })
@@ -112,6 +119,10 @@ function world(on: On, opts: WorldOptions = {}) {
     return { value: { status, ok: status < 300, headers: {}, text: '' } }
   })
   on('state.get', async (_, e, next) => {
+    if (session !== null) {
+      const held = session.get(e.key)
+      return { value: { value: held?.value as never, version: held?.version ?? 0 } }
+    }
     const read = await next(e)
     const seeded = opts.seed?.[e.key]
     // A seeded value keeps the version the kit has, so the plugin's writes over it land.
@@ -119,15 +130,35 @@ function world(on: On, opts: WorldOptions = {}) {
   })
   on('state.set', async (_, e, next) => {
     sets.push({ key: e.key, value: e.value })
+    if (session !== null) {
+      const version = session.get(e.key)?.version ?? 0
+      if (e.ifVersion !== undefined && e.ifVersion !== version) return { value: { isSet: false as const, version } }
+      session.set(e.key, { value: e.value, version: version + 1 })
+      return { value: { isSet: true as const, version: version + 1 } }
+    }
     return next(e)
   })
+
+  /** Start a new session: its state is empty, as after /clear. */
+  const newSession = () => {
+    session = new Map()
+  }
+  /** End every bridge that runs, as the host does to the children of a module at a reload. */
+  const killBridges = () => {
+    for (const kill of kills.splice(0)) kill()
+  }
+  /** The value the new session holds under a key. */
+  const held = (key: string) => session?.get(key)?.value as { shape: string; value: Record<string, unknown> } | undefined
 
   const bridgeSpawns = () => spawns.filter(s => s.argv[0] === 'node')
   const snapshots = () => fetches.filter(f => f.url.endsWith('/snapshot'))
   const lastSet = (key: string) => [...sets].reverse().find(s => s.key === key)?.value as { shape: string; value: Record<string, unknown> } | undefined
   const openers = () => spawns.filter(s => s.argv[0] !== 'node')
   const writes = () => stdins.filter(r => r.argv[0] === 'sh' && r.argv[2]?.includes('umask 077'))
-  return { opts, clock, spawns, runs, stdins, fetches, commands, sets, stopped, agents, hold, bridgeSpawns, snapshots, lastSet, openers, writes }
+  return {
+    opts, clock, spawns, runs, stdins, fetches, commands, sets, stopped, agents, hold,
+    bridgeSpawns, snapshots, lastSet, openers, writes, newSession, killBridges, held,
+  }
 }
 
 const orrery = ($: Engine, args = '') =>
@@ -690,4 +721,75 @@ test('clear waits for the publish in flight and sends an empty session', async (
   // The last snapshot was reset, so the next tick posts at once.
   await w.clock.advance(1_000)
   expect(w.snapshots()).toHaveLength(4)
+})
+
+/** The record of the bridge that runs, from its spawn and its ready line (port 4100). */
+function runningRecord(spawn: ProcessSpawnRequest) {
+  const socket = spawn.argv[spawn.argv.indexOf('--socket') + 1]!
+  const id = socket.slice(socket.lastIndexOf('/') + 1, -'.sock'.length)
+  const { secret } = JSON.parse(spawn.input ?? '') as { secret: string }
+  return { wanted: true, id, port: 4100, socket, secret }
+}
+
+test('after /clear, the next tick writes the bridge record into the state of the new session', async ($, on) => {
+  const w = world(on)
+  await $.session.start(START)
+  await orrery($)
+  const record = runningRecord(w.bridgeSpawns()[0]!)
+  expect(record.id).toMatch(/^[0-9a-f]{8}$/)
+  expect(record.secret).toMatch(HEX64)
+
+  await $.session.end({ reason: 'clear', sessionId: 's1', resume: { sessionId: 's1' } } as never)
+  w.newSession()
+  const mark = w.sets.length
+  await w.clock.advance(1_000)
+  const written = w.sets.slice(mark).filter(s => s.key === 'bridge')
+  expect(written).toHaveLength(1)
+  expect(w.held('bridge')).toEqual({ shape: 'bridge-1', value: record })
+
+  // The record matches now, so the next ticks do not write it again.
+  await w.clock.advance(3_000)
+  expect(w.sets.slice(mark).filter(s => s.key === 'bridge')).toHaveLength(1)
+  // The record holds no part of the snapshot, and no snapshot holds the secret.
+  expect(w.snapshots().some(s => JSON.stringify(s.body).includes(record.secret))).toBe(false)
+})
+
+test('a tick writes the bridge record again when the saved record does not match the running bridge', async ($, on) => {
+  const w = world(on)
+  await $.session.start(START)
+  await orrery($)
+  const record = runningRecord(w.bridgeSpawns()[0]!)
+
+  // A new session where only wanted is set, for example by a second /orrery before the tick.
+  w.newSession()
+  await orrery($)
+  expect(w.held('bridge')?.value).toEqual({ wanted: true, id: null, port: null, socket: null, secret: null })
+  await w.clock.advance(1_000)
+  expect(w.held('bridge')).toEqual({ shape: 'bridge-1', value: record })
+})
+
+test('after /clear and a reload, the bridge starts again on the saved port with the saved secret', async ($, on) => {
+  const w = world(on)
+  await $.session.start(START)
+  await orrery($)
+  const record = runningRecord(w.bridgeSpawns()[0]!)
+
+  await $.session.end({ reason: 'clear', sessionId: 's1', resume: { sessionId: 's1' } } as never)
+  w.newSession()
+  await w.clock.advance(1_000)
+
+  // The reload: the host stops the child, then session.start runs with the state of the new session.
+  w.killBridges()
+  await w.clock.settle()
+  expect(w.stopped).toEqual([0])
+  await $.session.start(START)
+  await w.clock.settle()
+
+  const spawns = w.bridgeSpawns()
+  expect(spawns).toHaveLength(2)
+  const again = spawns[1]!
+  expect(again.argv[again.argv.indexOf('--port') + 1]).toBe(String(record.port))
+  expect(again.argv[again.argv.indexOf('--socket') + 1]).toBe(record.socket)
+  expect(JSON.parse(again.input ?? '')).toEqual({ secret: record.secret })
+  expect(again.argv.some(a => a.includes(record.secret))).toBe(false)
 })
