@@ -103,6 +103,22 @@ describe('stopped burst', () => {
     expect(fx.burst('stopped', new THREE.Vector3(), 1, 10)).toBe(true)
     fx.dispose()
   })
+  it('stopped burst uses NormalBlending under 1.0', async () => {
+    const THREE = await import('three')
+    const { createStatusFx } = await import('../../src/render/status')
+    const matOf = (kind: 'done' | 'failed' | 'stopped'): InstanceType<typeof THREE.MeshBasicMaterial> => {
+      const scene = new THREE.Scene()
+      const fx = createStatusFx(scene, { flashes: true, gate: createBurstGate() })
+      expect(fx.burst(kind, new THREE.Vector3(), 1, 0)).toBe(true)
+      const mesh = scene.children[0] as InstanceType<typeof THREE.Mesh>
+      return mesh.material as InstanceType<typeof THREE.MeshBasicMaterial>
+    }
+    const stopped = matOf('stopped')
+    expect(stopped.blending).toBe(THREE.NormalBlending)
+    expect(Math.max(stopped.color.r, stopped.color.g, stopped.color.b)).toBeLessThan(1)
+    expect(matOf('failed').blending).toBe(THREE.AdditiveBlending)
+    expect(matOf('done').blending).toBe(THREE.AdditiveBlending)
+  })
 })
 
 describe('formingGlow', () => {

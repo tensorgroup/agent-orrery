@@ -92,11 +92,20 @@ export function createBurstGate(max = MAX_BURSTS_PER_S): { allow(tMs: number, re
 export type BurstKind = 'done' | 'failed' | 'stopped'
 
 // done: a small white flash. failed: a red burst. stopped: a grey fade.
-// Only done and failed pass the bloom threshold, and only for a short time.
-const KINDS: Record<BurstKind, { color: [number, number, number]; life: number; grow: number; start: number }> = {
-  done: { color: [1.7, 1.7, 1.7], life: 0.6, grow: 2.2, start: 0.6 },
-  failed: { color: [1.9, 0.18, 0.1], life: 1.2, grow: 3.2, start: 0.8 },
-  stopped: { color: [0.45, 0.47, 0.5], life: 1.5, grow: 1.6, start: 1.0 },
+// Only done and failed pass the bloom threshold, and only for a short time. They add light.
+// stopped uses normal blending with a color under 1: it mixes the pixel toward grey and
+// never makes a pixel brighter than the pixel or the grey, so it never passes the threshold.
+type BurstSpec = {
+  color: [number, number, number]
+  blending: THREE.Blending
+  life: number
+  grow: number
+  start: number
+}
+const KINDS: Record<BurstKind, BurstSpec> = {
+  done: { color: [1.7, 1.7, 1.7], blending: THREE.AdditiveBlending, life: 0.6, grow: 2.2, start: 0.6 },
+  failed: { color: [1.9, 0.18, 0.1], blending: THREE.AdditiveBlending, life: 1.2, grow: 3.2, start: 0.8 },
+  stopped: { color: [0.45, 0.47, 0.5], blending: THREE.NormalBlending, life: 1.5, grow: 1.6, start: 1.0 },
 }
 
 type Live = { mesh: THREE.Mesh; mat: THREE.MeshBasicMaterial; kind: BurstKind; t0: number; r: number }
@@ -175,14 +184,14 @@ export function createStatusFx(scene: THREE.Scene, policy: FlashPolicy): StatusF
   }
 
   const burst = (kind: BurstKind, p: THREE.Vector3, r: number, tMs: number): boolean => {
-    // The grey stopped fade stays below the bloom threshold, so it does not use the flash gate.
+    // The grey stopped fade uses normal blending under 1, so it never blooms and does not use the flash gate.
     if (!flashes || !(r > 0) || (kind !== 'stopped' && !gate.allow(tMs))) return false
     const spec = KINDS[kind]
     const mat = new THREE.MeshBasicMaterial({
       color: new THREE.Color().setRGB(...spec.color, THREE.LinearSRGBColorSpace),
       transparent: true,
       depthWrite: false,
-      blending: THREE.AdditiveBlending,
+      blending: spec.blending,
       toneMapped: false,
     })
     const mesh = new THREE.Mesh(geo, mat)
