@@ -72,3 +72,24 @@ test('codes and nonces have 128 bits or more', () => {
   assert.ok(Buffer.from(nonce, 'base64url').length >= 16)
   assert.match(mac, /^[0-9a-f]{64}$/)
 })
+
+test('isLive is true for a live code, does not use it up, and is false after 60 s or after redeem', () => {
+  const c = clock()
+  const auth = createAuth({ secret: SECRET, now: c.now })
+  const code = auth.newPairCode()
+  assert.equal(auth.isLive(code), true)
+  assert.equal(auth.isLive(code), true)
+  assert.notEqual(auth.redeem(code), null)
+  assert.equal(auth.isLive(code), false)
+  const old = auth.newPairCode()
+  c.advance(60_000)
+  assert.equal(auth.isLive(old), false)
+})
+
+test('isLive is false for a wrong code and for a code of a bad shape', () => {
+  const auth = createAuth({ secret: SECRET })
+  const code = auth.newPairCode()
+  assert.equal(auth.isLive(code.slice(1)), false)
+  for (const bad of [undefined, null, 42, '', 'a b', 'x'.repeat(129), code + '!']) assert.equal(auth.isLive(bad), false)
+  assert.equal(auth.redeem(code) !== null, true)
+})

@@ -6,14 +6,21 @@
 //
 // Usage: node bridge/server.mjs --socket <path> [--port <n>] [--dist <dir>] [--parent-pid <pid>]
 // The first line on stdin must be {"secret":"<hex>"}. The secret never goes on the command line.
+//
+// On Linux, /pair accepts only a client of the same uid (see peer.mjs). The ready line says
+// peerCheck: true when that check works on this host. --proc-net <dir> is for tests only:
+// it reads <dir>/tcp and <dir>/tcp6 in place of /proc/net, and turns the check on off Linux.
+// The WSL check reads the parent of <dir> in place of /proc. On WSL the check is off.
+// The plugin never passes it.
 
-import { lstatSync, statSync, chmodSync, unlinkSync } from 'node:fs'
+import { lstatSync, statSync, chmodSync, readFileSync, unlinkSync } from 'node:fs'
 import http from 'node:http'
 import net from 'node:net'
 import { dirname } from 'node:path'
 import { parseArgs } from 'node:util'
 import { createAuth } from './auth.mjs'
 import { checkHost, checkOrigin, readBody, SECURITY_HEADERS } from './guard.mjs'
+import { peerCheckAvailable, peerUid } from './peer.mjs'
 import { loadStatic } from './static.mjs'
 
 const PORT_RETRY_MS = 100
@@ -207,6 +214,7 @@ async function main() {
       port: { type: 'string' },
       dist: { type: 'string' },
       'parent-pid': { type: 'string' },
+      'proc-net': { type: 'string' },
     },
     strict: true,
   })
@@ -237,6 +245,9 @@ async function main() {
   const clients = new Set()
   let lastSnapshot = null
   let tcpPort = 0
+  /** Set after the listen. While it is true, /pair needs a client of this uid. */
+  let peerCheck = false
+  const procNet = values['proc-net'] ?? '/proc/net'
 
   function shutdown(code = 0) {
     unlinkOwnRedirect()
@@ -305,6 +316,13 @@ async function main() {
         body = await readJson(req)
       } catch (err) {
         return sendBodyError(res, err)
+      }
+      // A wrong code gets its answer before any /proc read, so a request with no live code costs little.
+      if (!auth.isLive(body?.code)) return send(res, 403, { error: 'bad pair code' })
+      // Check the user before the code is used: another user must not use up the code.
+      // peerUid is synchronous, so the code is still live at redeem.
+      if (peerCheck && peerUid(req.socket, readFileSync, procNet) !== process.getuid()) {
+        return send(res, 403, { error: 'not the same user' })
       }
       const ticket = auth.redeem(body?.code)
       if (ticket === null) return send(res, 403, { error: 'bad pair code' })
@@ -376,6 +394,7 @@ async function main() {
     fail(`cannot listen on 127.0.0.1 (${err.code})`)
   }
   tcpPort = bound.port
+  peerCheck = (process.platform === 'linux' || values['proc-net'] !== undefined) && peerCheckAvailable(tcpPort, readFileSync, procNet)
 
   setInterval(() => broadcast(': keep\n\n'), KEEP_MS).unref()
 
@@ -389,7 +408,7 @@ async function main() {
     }, PID_CHECK_MS).unref()
   }
 
-  process.stdout.write(JSON.stringify({ port: tcpPort, socket: socketPath, rotated: bound.rotated }) + '\n')
+  process.stdout.write(JSON.stringify({ port: tcpPort, socket: socketPath, rotated: bound.rotated, peerCheck }) + '\n')
 }
 
 // fail() also unlinks our socket when it exists.

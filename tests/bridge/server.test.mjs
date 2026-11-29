@@ -1,6 +1,6 @@
 import { test, after } from 'node:test'
 import assert from 'node:assert/strict'
-import { spawn } from 'node:child_process'
+import { execFileSync, spawn } from 'node:child_process'
 import { chmodSync, existsSync, lchmodSync, lstatSync, mkdirSync, mkdtempSync, rmSync, statSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs'
 import http from 'node:http'
 import net from 'node:net'
@@ -152,6 +152,8 @@ test('prints its ready line', T, async () => {
   assert.ok(ready.port > 0)
   assert.equal(ready.socket, b.socket)
   assert.equal(ready.rotated, false)
+  // With no --proc-net, the check is on only on Linux, where the bridge reads the real /proc/net/tcp.
+  assert.equal(ready.peerCheck, process.platform === 'linux')
 })
 
 test('refuses a folder that is not 0700', T, async () => {
@@ -510,4 +512,143 @@ test("an old bridge does not remove a new bridge's file", T, async () => {
   const { code } = await b.exited
   assert.equal(code, 0)
   assert.equal(existsSync(html), true)
+})
+
+// The same-user check on /pair. macOS has no /proc, so these tests give the bridge a fake
+// /proc/net folder with --proc-net. The plugin never passes that flag.
+const hexPort = (p) => p.toString(16).toUpperCase().padStart(4, '0')
+const TCP_HEADER = '  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode\n'
+/** One /proc/net/tcp row between two 127.0.0.1 ends. Port 0 for the remote gives 00000000:0000. */
+const tcpRow = (local, remote, st, uid) =>
+  `   0: 0100007F:${hexPort(local)} ${remote === 0 ? '00000000' : '0100007F'}:${hexPort(remote)} ${st} ` +
+  `00000000:00000000 00:00000000 00000000  ${uid}        0 1 1 0\n`
+
+/** Start a bridge on a known port with a fake /proc/net that holds its listening row. */
+/** A fake /proc folder with a net folder in it. The bridge takes /proc as the parent of --proc-net. */
+function fakeProc() {
+  const proc = tempDir()
+  const procNet = join(proc, 'net')
+  mkdirSync(procNet)
+  return { proc, procNet }
+}
+
+async function peerBridge() {
+  const holder = await holdPort()
+  const port = holder.address().port
+  await new Promise((r) => holder.close(r))
+  const { procNet } = fakeProc()
+  const listen = tcpRow(port, 0, '0A', process.getuid())
+  writeFileSync(join(procNet, 'tcp'), TCP_HEADER + listen)
+  const b = startBridge({ args: ['--port', String(port), '--proc-net', procNet] })
+  const ready = await b.ready
+  assert.equal(ready.port, port)
+  /** Write the fake tcp file: the listening row and the given rows. */
+  const setRows = (...rows) => writeFileSync(join(procNet, 'tcp'), TCP_HEADER + listen + rows.join(''))
+  return { b, port, ready, procNet, setRows }
+}
+
+/**
+ * POST /pair on a new connection. After the connect, and before the request goes,
+ * `before(clientPort)` writes the fake rows: the test learns its own port from its socket.
+ */
+function pairFrom(port, code, before) {
+  return new Promise((resolve, reject) => {
+    const sock = net.connect(port, '127.0.0.1')
+    sock.once('error', reject)
+    sock.once('connect', () => {
+      before(sock.localPort)
+      const req = http.request(
+        { method: 'POST', path: '/pair', headers: { Host: `127.0.0.1:${port}` }, createConnection: () => sock },
+        (res) => {
+          const chunks = []
+          res.on('data', (c) => chunks.push(c))
+          res.on('end', () => {
+            sock.destroy()
+            resolve({ status: res.statusCode, body: Buffer.concat(chunks).toString('utf8') })
+          })
+        },
+      )
+      req.on('error', reject)
+      req.end(JSON.stringify({ code }))
+    })
+  })
+}
+
+async function newCode(b) {
+  return JSON.parse((await request({ socketPath: b.socket, method: 'POST', path: '/pair-code' })).body).code
+}
+
+test('with a readable /proc/net/tcp, the ready line says peerCheck: true', T, async () => {
+  const { ready } = await peerBridge()
+  assert.equal(ready.peerCheck, true)
+})
+
+test('the peer check accepts /pair from the same uid', T, async () => {
+  const { b, port, setRows } = await peerBridge()
+  const res = await pairFrom(port, await newCode(b), (client) => setRows(tcpRow(client, port, '01', process.getuid())))
+  assert.equal(res.status, 200)
+  assert.equal(typeof JSON.parse(res.body).ticket, 'string')
+})
+
+test('the peer check refuses /pair from another uid, and the code still works for the same uid', T, async () => {
+  const { b, port, setRows } = await peerBridge()
+  const code = await newCode(b)
+  const other = await pairFrom(port, code, (client) => setRows(tcpRow(client, port, '01', process.getuid() + 1)))
+  assert.equal(other.status, 403)
+  // The refusal comes before the code is used, so another user cannot burn it.
+  const same = await pairFrom(port, code, (client) => setRows(tcpRow(client, port, '01', process.getuid())))
+  assert.equal(same.status, 200)
+})
+
+test("the peer check refuses /pair with no client row, even when the bridge's own end is there", T, async () => {
+  const { b, port, setRows } = await peerBridge()
+  // Only the server end: local is the bridge, remote is the client, with the bridge's uid.
+  const res = await pairFrom(port, await newCode(b), (client) => setRows(tcpRow(port, client, '01', process.getuid())))
+  assert.equal(res.status, 403)
+})
+
+test('the peer check refuses /pair when the tcp file cannot be read after the start', T, async () => {
+  const { b, port, procNet } = await peerBridge()
+  const res = await pairFrom(port, await newCode(b), () => unlinkSync(join(procNet, 'tcp')))
+  assert.equal(res.status, 403)
+})
+
+test('with no listening row in --proc-net, the ready line says peerCheck: false and /pair works as before', T, async () => {
+  const { procNet } = fakeProc()
+  writeFileSync(join(procNet, 'tcp'), TCP_HEADER)
+  const b = startBridge({ args: ['--proc-net', procNet] })
+  const ready = await b.ready
+  assert.equal(ready.peerCheck, false)
+  assert.equal(typeof (await pair(b, ready.port)), 'string')
+})
+
+test('on WSL, the ready line says peerCheck: false and /pair works as before', T, async () => {
+  const holder = await holdPort()
+  const port = holder.address().port
+  await new Promise((r) => holder.close(r))
+  const { proc, procNet } = fakeProc()
+  writeFileSync(join(procNet, 'tcp'), TCP_HEADER + tcpRow(port, 0, '0A', process.getuid()))
+  mkdirSync(join(proc, 'sys', 'kernel'), { recursive: true })
+  writeFileSync(join(proc, 'sys', 'kernel', 'osrelease'), '5.15.167.4-microsoft-standard-WSL2\n')
+  const b = startBridge({ args: ['--port', String(port), '--proc-net', procNet] })
+  const ready = await b.ready
+  assert.equal(ready.port, port)
+  assert.equal(ready.peerCheck, false)
+  // No client row is in the fake tcp file. With the check on, this pair would get 403.
+  assert.equal(typeof (await pair(b, port)), 'string')
+})
+
+test('a wrong code gets its normal answer, and the bridge does not read /proc for it', T, async () => {
+  const { b, port, procNet } = await peerBridge()
+  // A FIFO with no writer: a read of it would block the bridge, and no answer would come.
+  unlinkSync(join(procNet, 'tcp'))
+  execFileSync('mkfifo', [join(procNet, 'tcp')])
+  const wrong = await pairFrom(port, 'WrongCode_0123456789', () => {})
+  assert.equal(wrong.status, 403)
+  assert.deepEqual(JSON.parse(wrong.body), { error: 'bad pair code' })
+  const bad = await pairFrom(port, 42, () => {})
+  assert.deepEqual([bad.status, JSON.parse(bad.body)], [403, { error: 'bad pair code' }])
+  // The bridge still answers.
+  assert.equal((await request({ port, path: '/favicon.ico' })).status, 204)
+  void b
 })

@@ -140,21 +140,31 @@ bridge (node <plugin root>/bridge/server.mjs, cwd = plugin root)
   reconnect by themselves (EventSource retry). If the port is taken, the bridge picks a new
   one, and `/orrery` must be run again; the page shows "disconnected".
 - The plugin drains the spawn stream in a background task, never in the hook, and joins the
-  pieces into lines. The first line is JSON: `{ port, socket }`.
+  pieces into lines. The first line is JSON: `{ port, socket, rotated, peerCheck }`.
+  `peerCheck` is true when the bridge accepts `/pair` only from its own user (see Security).
 - The plugin sends a snapshot when its content (without `t`) changed, else every 5 s. The
   bridge exits after 30 s with no snapshot, and it checks `CLAUDE_PID` every 5 s.
 - `/orrery` checks for `node` 22 or later with `$.process.run(['node', '--version'])`, and it
   prints a clear message when node is missing.
 - `/orrery` prints the URL. Its output is display-only (`isTextDisplayOnly: true`), so the
   URL does not go to the model. Only the user's terminal shows it.
-- `/orrery` does not put the pairing URL on a command line, because other local users can
-  read process arguments. It writes a small redirect HTML file (mode 0600) into the bridge's
-  0700 socket folder. The file holds only a `<meta http-equiv="refresh">` and a
-  `location.replace` to the full URL, and loads nothing else. The plugin writes the file
-  through `sh -c 'umask 077; …'` with the HTML on standard input. Then it opens the file path
-  with `open` (macOS) or `xdg-open` (Linux; `setsid -f xdg-open` when `setsid` is there, so
-  the browser does not stop at a reload). The plugin deletes the file after 30 s, and when
-  the bridge stops. If the open fails, the user opens the printed URL by hand.
+- The opener is `open` on macOS. On Linux it is `xdg-open`: through `sh -c` with closed
+  stdio, and `setsid -f xdg-open` when `setsid -f` works (so the browser does not stop at a
+  reload); otherwise plain `xdg-open`. The target is `$1`, so the shell never parses it.
+- On Linux with `peerCheck: true`, the bridge refuses `/pair` from a socket of any other user
+  (see Security for the limits). Then `/orrery` gives the opener the
+  `http://127.0.0.1:<port>/#pair=<code>` URL directly and writes no file. A snap or Flatpak
+  browser (Ubuntu's default Firefox is a snap) cannot read a hidden home folder or the host
+  `/tmp`, so it cannot open a redirect file there.
+- On macOS, and on Linux with `peerCheck: false`, `/orrery` does not put the pairing URL on a
+  command line, because other local users can read process arguments. It writes a small
+  redirect HTML file (mode 0600) into the bridge's 0700 socket folder. The file holds only a
+  `<meta http-equiv="refresh">` and a `location.replace` to the full URL, and loads nothing
+  else. The plugin writes the file through `sh -c 'umask 077; …'` with the HTML on standard
+  input. Then it opens the file path. The plugin deletes the file after 30 s, and when the
+  bridge stops.
+- The printed text is the same in all cases. If the open fails, the user opens the printed
+  URL by hand.
 - `/orrery demo` asks for no pairing code. It opens `http://127.0.0.1:<port>/?demo=1` with no
   fragment.
 - When the bridge starts, an old socket that still answers can belong to a bridge that is
@@ -174,15 +184,35 @@ and model-written text in agent labels.
 - **The secret never goes on a command line.** The plugin gives it to the bridge on standard
   input (spawn `input`), because other local users can read process arguments.
 - **Pairing.** The page URL carries a one-time pairing code in the fragment (`#pair=…`), which
-  never goes to a server or to history. The code never goes on a command line: the opener
-  gets the path of a private redirect file (mode 0600, in the 0700 socket folder, deleted
-  after 30 s). The demo page gets no code. The page posts the code to `/pair` and gets a read
+  never goes to a server or to history. On macOS, and on Linux without the same-user check,
+  the code never goes on a command line: the opener gets the path of a private redirect file
+  (mode 0600, in the 0700 socket folder, deleted after 30 s). The demo page gets no code. The page posts the code to `/pair` and gets a read
   ticket. The code works once and only for 60 s. A network failure of that POST is retried
   while the code is younger than 60 s. The page removes the fragment with
   `history.replaceState` and keeps the ticket in `sessionStorage`. A ticket is
   `nonce.HMAC(secret, nonce)`, one for each pairing. The plugin keeps the secret in
   `$.state`, so a reconnect after a bridge restart on the same port still works. When the
   bridge must take a new port, it gets a new secret, and old tickets stop working.
+- **Same-user check on Linux.** `/proc/net/tcp` and `/proc/net/tcp6` give the uid of every
+  TCP socket, and every user can read them. On each `/pair` with a live code, the bridge finds
+  the row of the client's end of the connection: local = the client's address and port,
+  remote = the bridge's address and port, state ESTABLISHED. It refuses the request with 403
+  unless that row's uid is the bridge's uid. No row, two rows with different uids, or a read
+  error also give 403 (fail closed). A request with no live code gets 403 before any `/proc`
+  read. The uid check runs before the code is used, so a refused request does not use up the
+  code. The ready line says `peerCheck: true` only when `/proc/net/tcp` holds the bridge's own
+  listening socket with its uid, and the host is not WSL. Then the opener gets the URL with
+  the code directly.
+- **Limits of the same-user check.** The bridge accepts pairing only from a socket that the
+  same user owns. A forwarder that this user runs, and that other users can reach (for
+  example `socat` or `ssh -L`), makes its own socket to the bridge, so it defeats the check:
+  another user who reads the code from the process arguments can pair through it. The code
+  works once and expires after 60 s. On WSL the check is off (`/proc/sys/kernel/osrelease`
+  holds `microsoft` or `WSL`, or `WSLInterop` is in `/proc/sys/fs/binfmt_misc`): a Windows
+  browser reaches the bridge through a relay that runs as root, or that leaves no client row.
+  So WSL keeps the redirect file and the v1 pairing. If `/proc/net/tcp` becomes unreadable
+  after the start, pairing fails with 403 until the next bridge start. The `--proc-net <dir>`
+  flag of the bridge is for tests only, and the plugin never passes it.
 - Codes and tickets: 128 random bits or more (`crypto.randomBytes`), compared with
   `timingSafeEqual`.
 - Every TCP request must have `Host: 127.0.0.1:<port>` or `localhost:<port>`. A request with

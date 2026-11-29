@@ -101,9 +101,18 @@ The bridge is a small Node program with no dependencies. The plugin starts it on
 - The page URL has a one-time pairing code in the fragment (`#pair=...`). The fragment never
   goes to a server. The code works once and for 60 seconds. The page then removes the
   fragment and keeps a read ticket in `sessionStorage`.
-- The pairing code never goes on a command line. `/orrery` writes a small redirect file
-  (mode 0600) in the private socket folder and opens that file. The plugin deletes the file
-  after 30 seconds, and when the bridge stops. `/orrery demo` makes no pairing code.
+- On Linux, the bridge accepts pairing only from a socket that your user owns. It reads the
+  owner of each connection from `/proc/net/tcp`. So `/orrery` opens the URL with the code
+  directly, and snap and Flatpak browsers work. The code is then on a command line, where
+  other users can read it. A forwarder that you run, and that other users can reach (for
+  example `socat` or `ssh -L`), defeats the check: they can pair through it. The code works
+  once and expires after 60 seconds.
+- On macOS, on WSL, and on Linux without a readable `/proc/net/tcp`, the pairing code never
+  goes on a command line. (On WSL a Windows browser connects through a relay that runs as
+  root, so the same-user check is off there.) `/orrery` writes a small redirect file (mode 0600) in the private socket
+  folder and opens that file. The plugin deletes the file after 30 seconds, and when the
+  bridge stops.
+- `/orrery demo` makes no pairing code.
 - The bridge checks the `Host` header of each request. It refuses a foreign `Origin`. It sends
   no CORS headers.
 - The bridge sends a strict Content Security Policy (`default-src 'self'`,

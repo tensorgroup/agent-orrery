@@ -9,6 +9,8 @@ const CODE_LIFE_MS = 60_000
 const MAX_LIVE_CODES = 16
 const TOKEN_BYTES = 32
 const NONCE_BYTES = 16
+/** A code is base64url text. A string of another shape is never a live code. */
+const CODE_RE = /^[A-Za-z0-9_-]{1,128}$/
 
 function digest(text) {
   return createHash('sha256').update(text).digest()
@@ -37,8 +39,9 @@ export function createAuth({ secret, now = Date.now }) {
     return code
   }
 
-  function redeem(code) {
-    if (typeof code !== 'string') return null
+  /** The index of a live code, or -1. */
+  function find(code) {
+    if (typeof code !== 'string' || !CODE_RE.test(code)) return -1
     dropExpired()
     // Compare against all live codes. Do not stop at the first match.
     // The digests have the same length, so timingSafeEqual does not throw.
@@ -47,6 +50,16 @@ export function createAuth({ secret, now = Date.now }) {
     for (let i = 0; i < codes.length; i++) {
       if (timingSafeEqual(hash, codes[i].hash)) hit = i
     }
+    return hit
+  }
+
+  /** True when the code is live. It does not use up the code. */
+  function isLive(code) {
+    return find(code) >= 0
+  }
+
+  function redeem(code) {
+    const hit = find(code)
     if (hit < 0) return null
     codes.splice(hit, 1)
     const nonce = randomBytes(NONCE_BYTES).toString('base64url')
@@ -64,5 +77,5 @@ export function createAuth({ secret, now = Date.now }) {
     return timingSafeEqual(mac, want)
   }
 
-  return { newPairCode, redeem, checkTicket }
+  return { newPairCode, isLive, redeem, checkTicket }
 }

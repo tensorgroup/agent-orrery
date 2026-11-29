@@ -29,7 +29,11 @@ const NODE_MIN = 22
 const CODE_RE = /^[A-Za-z0-9_-]{8,128}$/
 const NODE_TEXT = `Agent Orrery needs Node ${NODE_MIN} or later on PATH.`
 
-type Up = { port: number; socket: string }
+/**
+ * The bridge that runs. peerCheck is true when the bridge accepts /pair only from this user
+ * (Linux with a readable /proc/net/tcp). It stays in memory: the bridge says it on each start.
+ */
+type Up = { port: number; socket: string; peerCheck: boolean }
 type Ready = Up & { rotated: boolean }
 type Child = { stream: HookStream<ProcessSpawnChunk, ProcessSpawnResult>; ended: Promise<void> }
 
@@ -115,7 +119,7 @@ function parseReady(line: string): Ready | null {
   try {
     const v = JSON.parse(line) as Partial<Ready>
     if (typeof v.port !== 'number' || typeof v.socket !== 'string') return null
-    return { port: v.port, socket: v.socket, rotated: v.rotated === true }
+    return { port: v.port, socket: v.socket, rotated: v.rotated === true, peerCheck: v.peerCheck === true }
   } catch {
     return null
   }
@@ -258,7 +262,7 @@ async function startBridge($: EngineInterface): Promise<{ up: Up; record: Bridge
     await stopChild($)
     ready = await spawnBridge($, env, socket, secret, ready.port)
   }
-  const up = { port: ready.port, socket: ready.socket }
+  const up = { port: ready.port, socket: ready.socket, peerCheck: ready.peerCheck }
   await update($, bridgeAtom, b => ({ ...b, port: up.port, socket: up.socket }))
   // The bridge is wanted when it starts: /orrery or a saved wanted record starts it.
   return { up, record: { wanted: true, id, port: up.port, socket: up.socket, secret } }
@@ -485,10 +489,17 @@ export const register: Register = on => {
       await stopChild($)
       return { text: 'Agent Orrery did not get a pairing code from its bridge. Run /orrery again.', isTextDisplayOnly: true }
     }
-    // Only this user's terminal sees the text. The opener gets the path of a private file.
+    // Only this user's terminal sees the text. Other local users can read process arguments.
     const url = `http://127.0.0.1:${up.port}/#pair=${code}`
-    const file = await writeRedirect($, up.socket, url)
-    if (file !== null) await openPage($, file, sysname)
+    if (sysname === 'Linux' && up.peerCheck) {
+      // The bridge refuses /pair from any other user, so the code on the command line is no use
+      // to them. The URL goes to the opener directly: a snap or Flatpak browser cannot read the redirect file.
+      await openPage($, url, sysname)
+    } else {
+      // The opener gets the path of a private file.
+      const file = await writeRedirect($, up.socket, url)
+      if (file !== null) await openPage($, file, sysname)
+    }
     return { text: `Agent Orrery: ${url}\nIf no tab opened, open this URL.`, isTextDisplayOnly: true }
   })
 

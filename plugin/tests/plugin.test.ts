@@ -25,6 +25,8 @@ type WorldOptions = {
   oldFolder?: boolean
   data?: string
   sysname?: string
+  /** The peerCheck field of the fake ready line. Left out, the line has no such field, as in v1. */
+  peerCheck?: boolean
   /** State the plugin finds at start, by key, as the atoms keep it. */
   seed?: Record<string, { shape: string; value: unknown }>
 }
@@ -96,7 +98,8 @@ function world(on: On, opts: WorldOptions = {}) {
       return { value: { code: 1, signal: null } }
     }
     if (kind !== 'silent') {
-      const line = JSON.stringify({ port, socket, rotated: kind === 'rotated' })
+      const peer = opts.peerCheck === undefined ? {} : { peerCheck: opts.peerCheck }
+      const line = JSON.stringify({ port, socket, rotated: kind === 'rotated', ...peer })
       yield { stream: 'stdout' as const, text: line.slice(0, 10) }
       yield { stream: 'stderr' as const, text: 'orrery bridge: listening\n' }
       yield { stream: 'stdout' as const, text: line.slice(10) + '\n' }
@@ -329,6 +332,66 @@ for (const setsid of [true, false]) {
     expect(w.openers().map(s => s.argv)).toEqual([['sh', '-c', setsid ? WITH_SETSID : NO_SETSID, 'orrery-open', path]])
   })
 }
+
+test('/orrery on Linux with peerCheck: true opens the http URL directly and writes no redirect file', async ($, on) => {
+  const w = world(on, { sysname: 'Linux', setsid: true, peerCheck: true })
+  await $.session.start(START)
+  const out = await orrery($)
+  await w.clock.settle()
+  const url = `http://127.0.0.1:4100/#pair=${CODE}`
+  expect(w.writes()).toEqual([])
+  expect(w.openers().map(s => s.argv)).toEqual([['sh', '-c', WITH_SETSID, 'orrery-open', url]])
+  expect(out.text).toBe(`Agent Orrery: ${url}\nIf no tab opened, open this URL.`)
+})
+
+test('/orrery on Linux with peerCheck: true and no setsid -f opens the http URL with plain xdg-open', async ($, on) => {
+  const w = world(on, { sysname: 'Linux', setsid: false, peerCheck: true })
+  await $.session.start(START)
+  await orrery($)
+  await w.clock.settle()
+  expect(w.writes()).toEqual([])
+  expect(w.openers().map(s => s.argv)).toEqual([['sh', '-c', NO_SETSID, 'orrery-open', `http://127.0.0.1:4100/#pair=${CODE}`]])
+})
+
+test('/orrery on Linux takes peerCheck from the last ready line after a rotated port', async ($, on) => {
+  const w = world(on, { sysname: 'Linux', setsid: true, peerCheck: true, bridges: ['rotated', 'ready'] })
+  await $.session.start(START)
+  await orrery($)
+  await w.clock.settle()
+  expect(w.writes()).toEqual([])
+  expect(w.openers().map(s => s.argv)).toEqual([['sh', '-c', WITH_SETSID, 'orrery-open', `http://127.0.0.1:5555/#pair=${CODE}`]])
+})
+
+test('/orrery on Linux with peerCheck: false keeps the redirect file', async ($, on) => {
+  const w = world(on, { sysname: 'Linux', setsid: true, peerCheck: false })
+  await $.session.start(START)
+  const out = await orrery($)
+  await w.clock.settle()
+  expect(w.writes()).toHaveLength(1)
+  const path = w.writes()[0]!.argv[4]!
+  expect(w.openers().map(s => s.argv)).toEqual([['sh', '-c', WITH_SETSID, 'orrery-open', path]])
+  const all = [...w.spawns.map(s => s.argv), ...w.runs]
+  expect(all.some(argv => argv.some(a => a.includes(CODE)))).toBe(false)
+  expect(out.text).toBe(`Agent Orrery: http://127.0.0.1:4100/#pair=${CODE}\nIf no tab opened, open this URL.`)
+})
+
+test('no bridge spawn passes --proc-net, the test-only flag', async ($, on) => {
+  const w = world(on, { sysname: 'Linux', setsid: true, peerCheck: true, bridges: ['rotated', 'ready'] })
+  await $.session.start(START)
+  await orrery($)
+  await w.clock.settle()
+  expect(w.bridgeSpawns()).toHaveLength(2)
+  for (const s of w.bridgeSpawns()) expect(s.argv.some(a => a.includes('proc-net'))).toBe(false)
+})
+
+test('/orrery on Darwin keeps the redirect file even when the ready line says peerCheck: true', async ($, on) => {
+  const w = world(on, { sysname: 'Darwin', peerCheck: true })
+  await $.session.start(START)
+  await orrery($)
+  await w.clock.settle()
+  expect(w.writes()).toHaveLength(1)
+  expect(w.openers().map(s => s.argv)).toEqual([['open', w.writes()[0]!.argv[4]]])
+})
 
 test('/orrery on Darwin does not probe setsid', async ($, on) => {
   const w = world(on, { sysname: 'Darwin', setsid: true })
