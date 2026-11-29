@@ -1,7 +1,7 @@
 // The background: seeded stars and a faint nebula. The nebula is baked once into a cube target.
 // Both draw at infinite distance, so they do not depend on the far plane or the camera position.
 import * as THREE from 'three'
-import { mulberry32 } from '../sim/hash'
+import { mulberry32 } from '../../../plugin/sim/hash'
 import { R } from './constants'
 import noise from './glsl/noise.glsl?raw'
 import skyFrag from './glsl/sky.frag.glsl?raw'

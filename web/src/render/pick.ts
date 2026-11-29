@@ -1,6 +1,6 @@
 // Click picking: a ray from the camera through the pointer, against the body spheres.
 import * as THREE from 'three'
-import type { World } from '../sim/system'
+import type { World } from '../../../plugin/sim/system'
 
 export type PickRaycaster = {
   setFromCamera(ndc: THREE.Vector2, camera: THREE.Camera): void

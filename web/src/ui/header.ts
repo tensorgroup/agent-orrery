@@ -1,6 +1,6 @@
 import type { Snapshot } from '../../../plugin/contract/snapshot'
 import type { ConnState } from '../data/live'
-import { fmtAge, fmtEffort, fmtPct, modelLabel } from './format'
+import { fmtAge, fmtEffort, fmtPct, modelLabel } from '../../../plugin/sim/format'
 
 const CONN_TEXT: Record<ConnState, string> = {
   connecting: 'connecting',

@@ -1,7 +1,7 @@
 // Draw positions for all bodies, and grey placeholder spheres for the bodies that keep() picks.
 import * as THREE from 'three'
-import { C } from '../sim/constants'
-import { wobbleOffset, type Body, type Tree, type World } from '../sim/system'
+import { C } from '../../../plugin/sim/constants'
+import { wobbleOffset, type Body, type Tree, type World } from '../../../plugin/sim/system'
 import { R } from './constants'
 import { fadeScale } from './status'
 

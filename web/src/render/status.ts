@@ -1,9 +1,9 @@
 // Status looks and burst effects.
 import * as THREE from 'three'
 import type { Status } from '../../../plugin/contract/snapshot'
-import { C } from '../sim/constants'
-import { displayRadius } from '../sim/mass'
-import type { Body, World } from '../sim/system'
+import { C } from '../../../plugin/sim/constants'
+import { displayRadius } from '../../../plugin/sim/mass'
+import type { Body, World } from '../../../plugin/sim/system'
 
 export type StatusLook = { dim: number; cloudSpeed: number }
 

@@ -1,4 +1,4 @@
-// Formatters for the page. All of them return plain text.
+// Formatters for the page and the terminal pane. All of them return plain text.
 
 const DASH = '—'
 

@@ -1,7 +1,8 @@
 # Agent Orrery
 
-A Claude Code plugin. It shows the agents of your session as a live 3D solar system in a
-browser tab. An orrery is a model of a solar system.
+A Claude Code plugin. It shows the agents of your session as a live solar system: in a pane
+beside the chat, drawn in text cells, or in 3D in a browser tab. An orrery is a model of a
+solar system.
 
 - The main agent is the sun.
 - A subagent of the main agent is a planet. It orbits the sun.
@@ -29,9 +30,10 @@ The plugin is active at once. If the install asks for it, run `/reload-plugins`.
 You can also install from a shell with `claude plugin install agent-orrery@agent-orrery`.
 Then start a new session, or run `/reload-plugins` in an open one.
 
-Node 22 or later must be on your `PATH`. The plugin uses Node for its local bridge.
+The browser view needs Node 22 or later on your `PATH`, for its local bridge. The terminal
+pane needs nothing more.
 Version 1 supports macOS and Linux. It supports the Claude Code CLI only.
-On Linux, `/orrery` opens the browser with `setsid -f` when that works. Without
+On Linux, `/orrery-in-browser` opens the browser with `setsid -f` when that works. Without
 `setsid -f` (for example with BusyBox), the browser may close when Claude Code reloads the
 plugin.
 
@@ -45,6 +47,10 @@ claude plugin update agent-orrery@agent-orrery
 
 Then start a new session, or run `/reload-plugins` in an open one.
 
+Version 0.3.0 changes the commands. `/orrery` now opens the terminal pane. The browser view
+moved to `/orrery-in-browser`. The pane opens by itself at the start of each session; type
+`/orrery auto off` to stop that.
+
 Version 0.2.0 no longer installs npm packages into the plugin cache. If the folder
 `~/.claude/plugins/cache/agent-orrery/agent-orrery/0.1.0` is still there after you restart
 Claude Code, you can delete it.
@@ -53,12 +59,61 @@ Claude Code, you can delete it.
 
 | Command | What it does |
 | --- | --- |
-| `/orrery` | Starts the bridge if it is not running. Opens the page in your browser. Prints the address. |
-| `/orrery demo` | Opens the page in demo mode. Demo mode shows made-up agents. Use it for screenshots. |
+| `/orrery` | Opens the orrery in a pane beside the chat. |
+| `/orrery demo` | Opens the pane with made-up demo agents. |
+| `/orrery auto off` | The pane no longer opens by itself. It opens only when you type `/orrery`. |
+| `/orrery auto on` | The pane opens at the start of each session, and the other agent visualizers do not. |
+| `/orrery-in-browser` | Starts the bridge if it is not running. Opens the 3D page in your browser. Prints the address. |
+| `/orrery-in-browser demo` | Opens the 3D page in demo mode. Use it for screenshots. |
 
 If the browser does not open, the command prints the address. Open it by hand.
 
-## How to read the picture
+## The terminal pane
+
+The pane draws the orrery with colored half-block cells (`▀`), about 12 frames a second. It
+needs no browser and no image support, so it works over SSH and in tmux. Under the picture
+(or beside it, in a wide pane) a list shows each agent's model, effort, context fill, tokens,
+run time and status. The list redraws once a second.
+
+- **Surfaces.** Planets show the model family: Haiku is an ice world, Sonnet an ocean world,
+  Opus a gas giant with rings, Fable a crystal world, other models a rocky world. Moons are
+  cratered, in the family tint. Each body has its name next to it.
+- **Status.** A new body grows out of a glow. A waiting or idle body dims. A done body glows
+  gold and falls to its parent. A failed body turns red and bursts. A stopped body turns grey.
+- **Context.** At 80% full or more, a red halo pulses around the body.
+- **Effort.** Ticks in the list, 1 to 5. xhigh and max planets have lightning; max planets
+  have auroras.
+- **Run time.** A trail behind each body grows with its run time.
+- **Colors.** The pane uses 24-bit color. In tmux, add `set -as terminal-features ',*:RGB'`
+  (or a `Tc` terminal override) to pass it on. Without it, the colors are coarser. When you
+  type `/orrery` with `NO_COLOR` set, the pane shows the list only. A pane that opens by
+  itself at session start cannot see `NO_COLOR`, so it draws the picture.
+- **Narrow terminals.** In a terminal with no room for a pane, Claude Code holds it until
+  there is room.
+
+### One agent visualizer at a time
+
+Agent Orrery is an *agent visualizer*: a plugin that shows the session's agents in a pane.
+Other plugins of this kind follow the same rule, so only one pane of this kind shows:
+
+- **Start of a session.** Only one agent visualizer opens by itself. The first session after
+  you install Agent Orrery turns auto-open off in the other agent visualizers, and a toast
+  names them. `/orrery auto off` undoes it. The setting is the `/config` row "Open at session
+  start".
+- **Safety.** When another agent visualizer opens its pane, the orrery pane closes, and a
+  toast says so. `/orrery` opens it again.
+- **For authors.** A plugin is an agent visualizer when its `plugin.json` has the keyword
+  `agent-visualizer` and the `userConfig` booleans `agentVisualizerAutoOpen` (default true)
+  and `agentVisualizerClaimed` (default false). Each time it opens its view, it writes its own
+  `$.state` key `agentVisualizer` with the shape `agent-visualizer-1` and the value
+  `{ title, command, openedAt, isAuto }`. It closes its view when another plugin writes that
+  key with a later `openedAt`. A plugin that claims at install also writes its own
+  `agentVisualizerClaim` key. `plugin/hooks/agent-visualizer.ts` holds the whole rule. Copy it
+  into your plugin.
+
+The 3D page in the browser is not a pane, so it does not take part.
+
+## How to read the 3D picture
 
 Each channel shows one reading.
 
@@ -96,7 +151,7 @@ Nothing leaves your machine. The page loads nothing from a CDN. three.js is in t
 All surfaces are drawn by shaders, so the plugin uses no images from the network.
 
 The bridge is a small Node program with no dependencies. The plugin starts it on the first
-`/orrery`. It serves the page on `127.0.0.1` only.
+`/orrery-in-browser`. It serves the page on `127.0.0.1` only.
 
 - The plugin sends snapshots to the bridge over a Unix socket. The socket is in a private
   folder (mode 0700). Only your user can write to it. The TCP port has no write path.
@@ -105,7 +160,7 @@ The bridge is a small Node program with no dependencies. The plugin starts it on
   goes to a server. The code works once and for 60 seconds. The page then removes the
   fragment and keeps a read ticket in `sessionStorage`.
 - On Linux, the bridge accepts pairing only from a socket that your user owns. It reads the
-  owner of each connection from `/proc/net/tcp`. So `/orrery` opens the URL with the code
+  owner of each connection from `/proc/net/tcp`. So `/orrery-in-browser` opens the URL with the code
   directly, and snap and Flatpak browsers work. The code is then on a command line, where
   other users can read it. A forwarder that you run, and that other users can reach, defeats
   the check: they can pair through it. A forwarder is any program that connects to the
@@ -113,16 +168,16 @@ The bridge is a small Node program with no dependencies. The plugin starts it on
   local SOCKS or HTTP proxy.
 - A pair through such a forwarder gives the other user a read ticket. With the ticket, they
   see the agent stream: names, labels, models, tokens and cost. The ticket works until the
-  bridge gets a new secret. A new `/orrery` does not end it. `/clear` and a plugin reload
+  bridge gets a new secret. A new `/orrery-in-browser` does not end it. `/clear` and a plugin reload
   keep the secret. The bridge gets a new secret when you start Claude Code again. It also
   gets one when its port is taken and it moves to a new port. If the page says "not paired"
-  right after `/orrery`, stop the forwarder. Then exit Claude Code and start it again.
+  right after `/orrery-in-browser`, stop the forwarder. Then exit Claude Code and start it again.
 - On macOS, on WSL, and on Linux without a readable `/proc/net/tcp`, the pairing code never
   goes on a command line. (On WSL a Windows browser connects through a relay that runs as
-  root, so the same-user check is off there.) `/orrery` writes a small redirect file (mode 0600) in the private socket
+  root, so the same-user check is off there.) `/orrery-in-browser` writes a small redirect file (mode 0600) in the private socket
   folder and opens that file. The plugin deletes the file after 30 seconds, and when the
   bridge stops.
-- `/orrery demo` makes no pairing code.
+- `/orrery-in-browser demo` makes no pairing code.
 - The bridge checks the `Host` header of each request. It refuses a foreign `Origin`. It sends
   no CORS headers.
 - The bridge sends a strict Content Security Policy (`default-src 'self'`,

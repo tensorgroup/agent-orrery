@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { fmtAge, fmtEffort, fmtPct, fmtTokens, modelLabel, modelText } from '../../src/ui/format'
+import { fmtAge, fmtEffort, fmtPct, fmtTokens, modelLabel, modelText } from '../../../plugin/sim/format'
 
 describe('format', () => {
   it('fmtAge', () => {

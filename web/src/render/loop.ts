@@ -1,5 +1,5 @@
 // The frame loop and the pixel-ratio control. Both are pure enough to test without a GPU.
-import { C } from '../sim/constants'
+import { C } from '../../../plugin/sim/constants'
 import { R } from './constants'
 
 /**

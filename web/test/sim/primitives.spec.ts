@@ -1,9 +1,9 @@
 import { describe, expect, it } from 'vitest'
-import { C } from '../../src/sim/constants'
-import { hash01, orbitElements } from '../../src/sim/hash'
-import { meanMotion, orbitPosition, solveKepler, systemFloorFactor } from '../../src/sim/kepler'
-import { stepSpring } from '../../src/sim/spring'
-import { displayRadius, hillTerm, massRatio } from '../../src/sim/mass'
+import { C } from '../../../plugin/sim/constants'
+import { hash01, orbitElements } from '../../../plugin/sim/hash'
+import { meanMotion, orbitPosition, solveKepler, systemFloorFactor } from '../../../plugin/sim/kepler'
+import { stepSpring } from '../../../plugin/sim/spring'
+import { displayRadius, hillTerm, massRatio } from '../../../plugin/sim/mass'
 
 describe('hash', () => {
   it('hash is stable and in range', () => {

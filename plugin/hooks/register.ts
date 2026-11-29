@@ -1,4 +1,4 @@
-// The hooks module of Agent Orrery. It registers /orrery, starts the bridge child,
+// The hooks module of Agent Orrery. It registers /orrery (the pane) and /orrery-in-browser, starts the bridge child,
 // reads the agent data every second and sends snapshots to the bridge over its Unix socket.
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface, HookStream, ProcessSpawnChunk, ProcessSpawnResult, Register, Timer } from 'claude-code'
@@ -7,12 +7,29 @@ import { emptySession } from '../contract/snapshot'
 import type { Snapshot } from '../contract/snapshot'
 import type { BridgeState, MainState } from '../types'
 import { LineBuffer } from './lines'
+import { AUTO_FIELD, autoCommand, CLAIM_FIELD, EMPTY_STARTUP, hideClaimRow, isStartedUp, noteClaimer, otherClaimer, type StartupStore, startUp, takeOpen } from './agent-visualizer'
+import { COMMAND, openPane, PANE, paneClear, paneTakeSnapshot, paneWantsLive, PLUGIN, registerPane, resumePane, TITLE } from './pane'
 import { buildSnapshot, emptyTracker, sameContent } from './snapshot'
 import type { EngineAgent } from './snapshot'
 
 // Change a shape tag when the fields of its value change. A value with another tag reads as new.
 const bridgeAtom = atom({ plugin: 'agent-orrery', key: 'bridge' } as const,
   { wanted: false, id: null, port: null, socket: null, secret: null } as BridgeState, { shape: 'bridge-1' })
+const STARTUP = { plugin: 'agent-orrery', key: 'startup' } as const
+const CLAIM_NOTE = { plugin: 'agent-orrery', key: 'agentVisualizerClaim' } as const
+
+/** The session's agent-visualizer start-up record (hooks/agent-visualizer.ts), compare-and-set only. */
+const storeFor = ($: EngineInterface): StartupStore => ({
+  read: async () => {
+    const { value, version } = await $.state.get(STARTUP)
+    return { value: value?.shape === 'startup-1' ? value.value : EMPTY_STARTUP, version }
+  },
+  write: async (value, ifVersion) => (await $.state.set(STARTUP, { shape: 'startup-1', value }, { ifVersion })).isSet,
+  noteClaim: async at => {
+    await $.state.set(CLAIM_NOTE, { shape: 'agent-visualizer-claim-1', value: { at } })
+  },
+})
+
 const mainAtom = atom({ plugin: 'agent-orrery', key: 'main' } as const,
   { model: null, effort: null } as MainState, { shape: 'main-1' })
 
@@ -177,15 +194,26 @@ async function stopChild($: EngineInterface): Promise<void> {
   await Promise.race([child.ended, new Promise<void>(r => $.clock.after(STOP_MS, r))])
 }
 
-/** The bridge is gone, or must not be used. Stop the poll. A later /orrery starts it again. */
+/** Start the poll if it does not run. The live pane and the bridge both read it. */
+function ensurePoll($: EngineInterface): void {
+  if (S.poll === null) S.poll = $.clock.every(POLL_MS, () => void tick($))
+}
+
+/** Stop the poll when nothing reads it: no bridge and no live pane. */
+function pollIdle(): void {
+  if (S.up !== null || paneWantsLive()) return
+  S.poll?.cancel()
+  S.poll = null
+}
+
+/** The bridge is gone, or must not be used. A later /orrery-in-browser starts it again. */
 function markDown(): void {
   S.up = null
   S.record = null
-  S.poll?.cancel()
-  S.poll = null
   // A new bridge gets its first snapshot at once.
   S.last = null
   S.lastPostAt = 0
+  pollIdle()
 }
 
 /** Spawn one bridge. Resolve on its ready line. Reject after 5 s or when it exits first. */
@@ -264,7 +292,7 @@ async function startBridge($: EngineInterface): Promise<{ up: Up; record: Bridge
   }
   const up = { port: ready.port, socket: ready.socket, peerCheck: ready.peerCheck }
   await update($, bridgeAtom, b => ({ ...b, port: up.port, socket: up.socket }))
-  // The bridge is wanted when it starts: /orrery or a saved wanted record starts it.
+  // The bridge is wanted when it starts: /orrery-in-browser or a saved wanted record starts it.
   return { up, record: { wanted: true, id, port: up.port, socket: up.socket, secret } }
 }
 
@@ -278,10 +306,11 @@ function ensureBridge($: EngineInterface): Promise<Up> {
       S.up = up
       S.record = record
       // The bridge stops 30 s after its start with no snapshot, so send the first one now.
+      // A publish for the live pane may be in flight: wait for it, so this tick is not skipped.
+      while (S.publishing !== null) await S.publishing
       await tick($)
       if (S.up === null) throw new Error('it did not take the first snapshot')
-      S.poll?.cancel()
-      S.poll = $.clock.every(POLL_MS, () => void tick($))
+      ensurePoll($)
       return up
     } catch (err) {
       await stopChild($)
@@ -373,9 +402,10 @@ async function publishNext($: EngineInterface): Promise<void> {
     costUsd: usage.cost?.usd ?? null,
   }, agents as EngineAgent[], limits.depth ?? null, S.tracker, now)
   S.tracker = built.tracker
-  if (sameContent(S.last, built.snapshot) && now - S.lastPostAt < RESEND_MS) return
+  paneTakeSnapshot(built.snapshot)
   const up = S.up
   if (up === null) return
+  if (sameContent(S.last, built.snapshot) && now - S.lastPostAt < RESEND_MS) return
   if (!(await send($, up, built.snapshot))) return
   S.last = built.snapshot
   S.lastPostAt = now
@@ -383,7 +413,7 @@ async function publishNext($: EngineInterface): Promise<void> {
 
 /** One poll step. Publishes go one at a time. A tick that finds one in flight does nothing. */
 async function tick($: EngineInterface): Promise<void> {
-  if (S.up === null || S.publishing !== null) return
+  if ((S.up === null && !paneWantsLive()) || S.publishing !== null) return
   const publishing = publishNext($).catch(err => {
     $.ui.log(`Agent Orrery did not read the agent data: ${message(err)}`, { to: 'debug' })
   }).finally(() => {
@@ -402,6 +432,7 @@ async function clearSession($: EngineInterface): Promise<void> {
     const expired = Object.fromEntries(Object.keys(S.tracker.endedAt).map(id => [id, -Infinity]))
     S.tracker = { ...emptyTracker(), endedAt: expired }
     S.last = null
+    paneClear()
     await update($, mainAtom, () => ({ model: null, effort: null }))
     const up = S.up
     if (up === null) return
@@ -430,7 +461,7 @@ export function openerArgv(target: string, sysname: string, hasSetsidF: boolean)
 /** True only when `setsid -f` works. A BusyBox setsid is on PATH but has no -f: it exits 1. */
 async function hasSetsid($: EngineInterface): Promise<boolean> {
   try {
-    // A stuck sh must not hold /orrery for the default 30 s.
+    // A stuck sh must not hold /orrery-in-browser for the default 30 s.
     return (await $.process.run(['sh', '-c', 'setsid -f true'], { timeoutMs: 2000 })).exitCode === 0
   } catch {
     return false
@@ -449,15 +480,59 @@ async function openPage($: EngineInterface, target: string, sysname: string): Pr
   })()
 }
 
-export const register: Register = on => {
+/** Open the pane when the start-up decided so. takeOpen is compare-and-set: one copy alone opens. */
+async function openIfDecided($: EngineInterface): Promise<void> {
+  if (!(await takeOpen(storeFor($)))) return
+  if ((await $.ui.panes()).some(p => p.id === PANE)) return
+  await openPane($, 'live', false, true)
+  if (paneWantsLive()) {
+    ensurePoll($)
+    void tick($)
+  }
+}
+
+export const register: Register = (on, options) => {
+  registerPane(on, { idle: pollIdle })
+
   on('session.start', async ($, e, next) => {
     const started = await next(e)
     await $.command.register({
       name: 'orrery',
-      description: 'Open Agent Orrery: your agents as planets and moons, in a browser tab.',
+      description: 'Open Agent Orrery in a pane: your agents as planets and moons, beside the chat.',
+      argumentHint: '[demo | auto on|off]',
+    })
+    await $.command.register({
+      name: 'orrery-in-browser',
+      description: 'Open Agent Orrery in a browser tab, in 3D.',
       argumentHint: '[demo]',
       isTerminalOnly: true,
     })
+    // After a reload the engine keeps the pane open. Start its loop again.
+    if (e.isInteractive) {
+      try {
+        await resumePane($)
+        if (paneWantsLive()) {
+          ensurePoll($)
+          void tick($)
+        }
+      } catch (err) {
+        $.ui.log(`Agent Orrery did not resume its pane: ${message(err)}`, { to: 'debug' })
+      }
+      // The agent-visualizer start-up: claim once after an install, then open at start when
+      // auto-open is on. A reload after the start-up leaves the pane as it is.
+      const store = storeFor($)
+      if (await isStartedUp(store).catch(() => false)) {
+        void openIfDecided($).catch(err => $.ui.log(`Agent Orrery open: ${message(err)}`, { to: 'debug' }))
+      } else {
+        // The /config rows come in a moment after session.start, so a timer runs it.
+        $.clock.after(0, () => {
+          void (async () => {
+            await startUp($, PLUGIN, TITLE, COMMAND, options[CLAIM_FIELD] === true, options[AUTO_FIELD] !== false, store)
+            await openIfDecided($)
+          })().catch(err => $.ui.log(`Agent Orrery start-up: ${message(err)}`, { to: 'debug' }))
+        })
+      }
+    }
     // After a reload, start the bridge again on the same port with the same secret.
     if (e.isInteractive && (await read($, bridgeAtom)).wanted) {
       void ensureBridge($).catch(err => {
@@ -467,7 +542,36 @@ export const register: Register = on => {
     return started
   })
 
+  // Another agent visualizer claimed in this session: the settle step needs its name.
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any -- a key-only matcher hears other plugins' keys
+  on('state.set', { key: 'agentVisualizerClaim' } as never, async ($: EngineInterface, e: any, next: any) => {
+    try {
+      const claimer = otherClaimer(e, PLUGIN)
+      if (claimer !== null) await noteClaimer(storeFor($), claimer)
+    } catch (err) {
+      $.ui.log(`Agent Orrery claim note: ${message(err)}`, { to: 'debug' })
+    }
+    return next(e)
+  })
+
+  // The claim row is bookkeeping: keep it out of /config.
+  on('config.describe', { key: `agent-orrery.${CLAIM_FIELD}` }, (_, e) => hideClaimRow(e))
+
   on('command.run', { command: 'orrery' }, async ($, e) => {
+    const [word, arg] = e.args.trim().split(/\s+/)
+    const answer = await autoCommand($, PLUGIN, TITLE, COMMAND, word, arg)
+    if (answer !== null) return { text: answer, isTextDisplayOnly: true }
+    const mode = word === 'demo' ? 'demo' : 'live'
+    const text = await openPane($, mode, e.presentation?.isColorless === true)
+    if (paneWantsLive()) {
+      ensurePoll($)
+      // The first live picture comes now, not a second later.
+      void tick($)
+    }
+    return { text, isTextDisplayOnly: true }
+  })
+
+  on('command.run', { command: 'orrery-in-browser' }, async ($, e) => {
     if (!(await hasNode($))) return { text: NODE_TEXT, isTextDisplayOnly: true }
     await update($, bridgeAtom, b => ({ ...b, wanted: true }))
     let up: Up
@@ -491,7 +595,7 @@ export const register: Register = on => {
     } catch {
       markDown()
       await stopChild($)
-      return { text: 'Agent Orrery did not get a pairing code from its bridge. Run /orrery again.', isTextDisplayOnly: true }
+      return { text: 'Agent Orrery did not get a pairing code from its bridge. Run /orrery-in-browser again.', isTextDisplayOnly: true }
     }
     // Only this user's terminal sees the text. Other local users can read process arguments.
     const url = `http://127.0.0.1:${up.port}/#pair=${code}`

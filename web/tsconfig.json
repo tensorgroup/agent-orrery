@@ -10,5 +10,5 @@
     "noEmit": true,
     "skipLibCheck": true
   },
-  "include": ["src", "test", "vite.config.ts", "../plugin/contract"]
+  "include": ["src", "test", "vite.config.ts", "../plugin/contract", "../plugin/sim"]
 }

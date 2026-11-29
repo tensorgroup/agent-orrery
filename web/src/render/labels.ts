@@ -1,11 +1,11 @@
 // Labels: name, model, age and fill. They are CSS2D objects, and all text goes through textContent.
 import * as THREE from 'three'
 import { CSS2DObject } from 'three/addons/renderers/CSS2DRenderer.js'
-import { fmtAge, fmtPct, modelLabel } from '../ui/format'
+import { fmtAge, fmtPct, modelLabel } from '../../../plugin/sim/format'
 import { isSunBody } from './bodies'
 import { labelOpacity } from './status'
 import { R } from './constants'
-import type { Body, World } from '../sim/system'
+import type { Body, World } from '../../../plugin/sim/system'
 
 export type LabelItem = {
   id: string

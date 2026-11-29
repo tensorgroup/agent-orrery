@@ -2,8 +2,8 @@
 // The arc shows context fill, from the top and clockwise. Ticks show effort.
 // The ring has a minimum size on screen, so a tiny body still has a readable gauge.
 import * as THREE from 'three'
-import { displayRadius } from '../sim/mass'
-import type { Body, World } from '../sim/system'
+import { displayRadius } from '../../../plugin/sim/mass'
+import type { Body, World } from '../../../plugin/sim/system'
 import { R } from './constants'
 import { fadeScale, labelOpacity } from './status'
 import { effortLevel } from './presets'

@@ -1,8 +1,8 @@
 // Planets: a baked family surface, a cloud sphere with weather by effort, an atmosphere rim,
 // and analytic eclipse shadows from the occluders.
 import * as THREE from 'three'
-import { hash01 } from '../sim/hash'
-import type { Body, World } from '../sim/system'
+import { hash01 } from '../../../plugin/sim/hash'
+import type { Body, World } from '../../../plugin/sim/system'
 import { bakeSurface, type Bake } from './bake'
 import type { BakeQueue } from './bake-queue'
 import { isSunBody, type ViewStage } from './bodies'

@@ -1,7 +1,7 @@
 {
   "name": "agent-orrery",
-  "version": "0.2.0",
-  "description": "A 3D orrery in a browser tab that shows your Claude Code agents as planets and moons.",
+  "version": "0.3.0",
+  "description": "A live orrery that shows your Claude Code agents as planets and moons, in a terminal pane or a browser tab.",
   "private": true,
   "type": "module",
   "license": "MIT",

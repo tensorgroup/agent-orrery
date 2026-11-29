@@ -3,7 +3,7 @@ import * as THREE from 'three'
 import { describe, expect, it } from 'vitest'
 import { R } from '../../src/render/constants'
 import { createGauges, gaugeGeometry, gaugeRadiusPx } from '../../src/render/gauge'
-import { applySnapshot, createWorld, stepWorld } from '../../src/sim/system'
+import { applySnapshot, createWorld, stepWorld } from '../../../plugin/sim/system'
 import { row, snapshot } from '../fixtures/systems'
 
 describe('gaugeGeometry', () => {

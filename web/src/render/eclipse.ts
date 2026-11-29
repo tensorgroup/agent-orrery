@@ -1,6 +1,6 @@
 // Eclipse occluders and the analytic sphere shadow.
 // shadowFactor is the TypeScript twin of glsl/eclipse.glsl. Change both together.
-import type { Body, Vec3, World } from '../sim/system'
+import type { Body, Vec3, World } from '../../../plugin/sim/system'
 
 /**
  * The bodies that can shadow this body: its children, and its parent when the parent

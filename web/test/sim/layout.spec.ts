@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
-import { C } from '../../src/sim/constants'
-import { placeChildren, systemExtent, type LayoutNode } from '../../src/sim/layout'
-import { displayRadius, massRatio } from '../../src/sim/mass'
+import { C } from '../../../plugin/sim/constants'
+import { placeChildren, systemExtent, type LayoutNode } from '../../../plugin/sim/layout'
+import { displayRadius, massRatio } from '../../../plugin/sim/mass'
 import { childPeriods, example6p8m, settledTree, sixMix, twentyHeavy } from '../fixtures/systems'
 
 function mulberry32(seed: number): () => number {

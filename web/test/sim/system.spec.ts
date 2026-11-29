@@ -1,8 +1,8 @@
 import { describe, expect, it } from 'vitest'
 import { emptySession, type Snapshot, type Status } from '../../../plugin/contract/snapshot'
-import { C } from '../../src/sim/constants'
-import { meanMotion } from '../../src/sim/kepler'
-import { displayRadius } from '../../src/sim/mass'
+import { C } from '../../../plugin/sim/constants'
+import { meanMotion } from '../../../plugin/sim/kepler'
+import { displayRadius } from '../../../plugin/sim/mass'
 import {
   applySnapshot,
   buildTree,
@@ -14,7 +14,7 @@ import {
   type Body,
   type Vec3,
   type World,
-} from '../../src/sim/system'
+} from '../../../plugin/sim/system'
 import { example6p8m, row, sixMix } from '../fixtures/systems'
 
 const INC_MAX = (C.INC_MAX_DEG * Math.PI) / 180

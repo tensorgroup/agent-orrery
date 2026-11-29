@@ -1,6 +1,6 @@
 // The agent tree. Rows nest like the orbits. A render updates rows in place, so focus stays.
 import type { AgentRow, Snapshot } from '../../../plugin/contract/snapshot'
-import { fmtAge, fmtEffort, fmtPct, fmtTokens, modelText } from './format'
+import { fmtAge, fmtEffort, fmtPct, fmtTokens, modelText } from '../../../plugin/sim/format'
 
 type State = {
   ul: HTMLUListElement

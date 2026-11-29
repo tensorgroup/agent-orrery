@@ -17,7 +17,7 @@ import { createBurstGate, createStatusFx } from './render/status'
 import { createSky } from './render/sky'
 import { createSun } from './render/sun'
 import { createTrails } from './render/trail'
-import { applySnapshot, buildTree, createWorld, stepWorld, type Body, type World } from './sim/system'
+import { applySnapshot, buildTree, createWorld, stepWorld, type Body, type World } from '../../plugin/sim/system'
 import { renderControls } from './ui/controls'
 import { renderHeader } from './ui/header'
 import { renderKey } from './ui/key'
@@ -29,7 +29,7 @@ const STATUS_TEXT: Record<ConnState, string> = {
   live: '',
   stale: 'No new data for 15 seconds.',
   disconnected: 'The bridge is not reachable. The page tries again.',
-  unpaired: 'Run /orrery again.',
+  unpaired: 'Run /orrery-in-browser again.',
   'new-session': 'New session. No agents yet.',
   'other-user': 'The bridge refused this browser: it does not run as your user. Open the URL in a browser that runs as you.',
 }

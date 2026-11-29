@@ -3,7 +3,7 @@ import * as THREE from 'three'
 import { describe, expect, it } from 'vitest'
 import type { AgentRow } from '../../../plugin/contract/snapshot'
 import { createLabels, layoutLabels, type LabelItem } from '../../src/render/labels'
-import { applySnapshot, createWorld, stepWorld } from '../../src/sim/system'
+import { applySnapshot, createWorld, stepWorld } from '../../../plugin/sim/system'
 import { emptySession } from '../../../plugin/contract/snapshot'
 
 const item = (id: string, x: number, y: number, depth: number, extra: Partial<LabelItem> = {}): LabelItem => ({

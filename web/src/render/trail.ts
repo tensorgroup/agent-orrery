@@ -1,9 +1,9 @@
 // Orbit trails: an arc behind the body, in its parent's frame. It grows with run time
 // and fades to its tail. Brightness stays below the bloom threshold.
 import * as THREE from 'three'
-import { orbitPosition } from '../sim/kepler'
-import { displayRadius } from '../sim/mass'
-import { trailArcDeg, type Body, type World } from '../sim/system'
+import { orbitPosition } from '../../../plugin/sim/kepler'
+import { displayRadius } from '../../../plugin/sim/mass'
+import { trailArcDeg, type Body, type World } from '../../../plugin/sim/system'
 import { R } from './constants'
 import { labelOpacity } from './status'
 

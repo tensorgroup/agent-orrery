@@ -1,12 +1,14 @@
 {
   "name": "agent-orrery",
-  "version": "0.2.0",
-  "description": "A 3D orrery in a browser tab that shows your Claude Code agents as planets and moons: context, effort, status and cost.",
+  "version": "0.3.0",
+  "description": "Your Claude Code agents as planets and moons: a live orrery in a terminal pane, or in 3D in a browser tab. Context, effort, status and cost.",
   "author": {
     "name": "Tensor Group"
   },
   "license": "MIT",
   "keywords": [
+    "agent-visualizer",
+    "pane",
     "agents",
     "subagents",
     "visualization",
@@ -18,5 +20,19 @@
   },
   "engines": {
     "claude-code": ">=2.1.332"
+  },
+  "userConfig": {
+    "agentVisualizerAutoOpen": {
+      "type": "boolean",
+      "title": "Open at session start",
+      "description": "Open the orrery pane at the start of each session. Only one agent visualizer opens at start: turning this on turns it off in the others. /orrery auto on|off sets it too.",
+      "default": true
+    },
+    "agentVisualizerClaimed": {
+      "type": "boolean",
+      "title": "Agent visualizer claimed",
+      "description": "Set by the plugin at its first session after an install, when it turns auto-open off in the other agent visualizers. Hidden from /config.",
+      "default": false
+    }
   }
 }

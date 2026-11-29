@@ -52,7 +52,7 @@ test('no plugin file resolves a path outside plugin/', () => {
   let checked = 0
   for (const file of walk(PLUGIN)) {
     let refs
-    if (/\.(ts|mjs)$/.test(file)) refs = specifiers(file)
+    if (/\.(tsx?|mjs)$/.test(file)) refs = specifiers(file)
     else if (file.endsWith('.json')) refs = jsonPaths(readJson(file))
     else continue
     for (const ref of refs) {

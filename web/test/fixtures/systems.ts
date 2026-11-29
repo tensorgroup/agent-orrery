@@ -1,11 +1,11 @@
 // Snapshot fixtures for the simulation tests.
 import { SNAPSHOT_VERSION, type AgentRow, type Snapshot, type Status } from '../../../plugin/contract/snapshot'
-import { C } from '../../src/sim/constants'
-import { orbitElements } from '../../src/sim/hash'
-import { meanMotion, systemFloorFactor } from '../../src/sim/kepler'
-import type { LayoutNode } from '../../src/sim/layout'
-import { placeChildren } from '../../src/sim/layout'
-import { displayRadius, massRatio } from '../../src/sim/mass'
+import { C } from '../../../plugin/sim/constants'
+import { orbitElements } from '../../../plugin/sim/hash'
+import { meanMotion, systemFloorFactor } from '../../../plugin/sim/kepler'
+import type { LayoutNode } from '../../../plugin/sim/layout'
+import { placeChildren } from '../../../plugin/sim/layout'
+import { displayRadius, massRatio } from '../../../plugin/sim/mass'
 
 export function row(
   id: string,

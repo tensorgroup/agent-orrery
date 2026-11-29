@@ -1,5 +1,5 @@
 // The hierarchical Kepler system. Renderers read World each frame.
-import type { AgentRow, Snapshot, Status } from '../../../plugin/contract/snapshot'
+import type { AgentRow, Snapshot, Status } from '../contract/snapshot'
 import { C, atLevel } from './constants'
 import { orbitElements, type OrbitElements } from './hash'
 import { meanMotion, orbitPosition, systemFloorFactor } from './kepler'
