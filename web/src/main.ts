@@ -308,14 +308,15 @@ if (stage) {
       hoverDirty = false
       hovered = pointer ? pickBody(st, world, pointer.x, pointer.y) : null
     }
-    gauges.sync(world, pos)
+    // Moon labels and moon rings show when the camera follows a body, or when it is closer than the fit radius.
+    const zoomNear = st.followed() !== null || st.camera.position.distanceTo(st.controls.target) < fitR
+    gauges.sync(world, pos, { zoomNear, selected, hovered })
     trails.sync(world, pos, now())
     fx.sync(world, pos, performance.now(), (p) => cssPxPerUnit(st, p))
     labels.sync(world, pos, now(), {
       selected,
       hovered,
-      // Moon labels show when the camera follows a body, or when it is closer than the fit radius.
-      zoomNear: st.followed() !== null || st.camera.position.distanceTo(st.controls.target) < fitR,
+      zoomNear,
       size: { w: stageEl.clientWidth, h: stageEl.clientHeight },
       pxPerUnit: (p) => cssPxPerUnit(st, p),
       ringPx: gauges.ringPx,

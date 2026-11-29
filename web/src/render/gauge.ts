@@ -180,8 +180,11 @@ function presence(b: Body): number {
 export const fillOf = (b: Body): number | null =>
   b.row.tokens === null || b.row.window === null || b.row.window <= 0 ? null : b.row.tokens / b.row.window
 
+/** What the frame knows about the view. Moon rings fade unless the view is near, or the moon is picked. */
+export type GaugeFocus = { zoomNear: boolean; selected: string | null; hovered: string | null }
+
 export type GaugesView = {
-  sync(w: World, pos: ReadonlyMap<string, THREE.Vector3>): void
+  sync(w: World, pos: ReadonlyMap<string, THREE.Vector3>, view: GaugeFocus): void
   /** The ring radius on screen of a body, in CSS pixels. Labels use it. */
   ringPx(id: string): number | undefined
   dispose(): void
@@ -192,7 +195,7 @@ export function createGauges(stage: GaugeStage): GaugesView {
   const views = new Map<string, GaugeView>()
   const rings = new Map<string, number>()
   return {
-    sync(w, pos) {
+    sync(w, pos, view) {
       for (const [id, v] of views) {
         const b = w.bodies.get(id)
         if (!b || b.phase === 'gone') {
@@ -213,9 +216,11 @@ export function createGauges(stage: GaugeStage): GaugesView {
         let v = views.get(b.id)
         if (!v) {
           v = createGauge()
+          v.object.userData.bodyId = b.id
           stage.scene.add(v.object)
           views.set(b.id, v)
         }
+        const moonFar = b.level >= 2 && !view.zoomNear && b.id !== view.selected && b.id !== view.hovered
         const k = cssPxPerUnit(stage, p)
         const ringPx = gaugeRadiusPx(R.GAUGE_SCALE * b.r.x * fadeScale(b), k)
         rings.set(b.id, ringPx)
@@ -224,7 +229,7 @@ export function createGauges(stage: GaugeStage): GaugesView {
           effort: effortLevel(b.row.effort),
           ringPx,
           pxPerUnit: k,
-          opacity: presence(b) * labelOpacity(b),
+          opacity: presence(b) * labelOpacity(b) * (moonFar ? R.GAUGE_MOON_FAR_OPACITY : 1),
           t: w.t,
         })
       }

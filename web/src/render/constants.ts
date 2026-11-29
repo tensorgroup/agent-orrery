@@ -62,6 +62,7 @@ export const R = {
   GAUGE_MIN_PX: 11, // the ring never gets smaller than this on screen, so a tiny body stays readable
   GAUGE_PAD_PX: 12, // room for the ticks around the ring
   GAUGE_COLOR: [0.55, 0.82, 1.0] as const, // all gauge colors stay below the bloom threshold
+  GAUGE_MOON_FAR_OPACITY: 0.35, // a moon ring in the overview, so it does not crowd the planet ring
   GAUGE_HOT: [1.0, 0.7, 0.3] as const,
   TRAIL_SEGMENTS: 56,
   TRAIL_COLOR: [0.6, 0.78, 1.0] as const,
