@@ -24,10 +24,27 @@ Type these two lines at the prompt of a Claude Code session in a terminal:
 /plugin install agent-orrery@agent-orrery
 ```
 
-Then restart Claude Code.
+The plugin is active at once. If the install asks for it, run `/reload-plugins`.
+
+You can also install from a shell with `claude plugin install agent-orrery@agent-orrery`.
+Then start a new session, or run `/reload-plugins` in an open one.
 
 Node 22 or later must be on your `PATH`. The plugin uses Node for its local bridge.
 Version 1 supports macOS and Linux. It supports the Claude Code CLI only.
+
+## Update
+
+Run this command:
+
+```
+claude plugin update agent-orrery@agent-orrery
+```
+
+Then start a new session, or run `/reload-plugins` in an open one.
+
+Version 0.2.0 no longer installs npm packages into the plugin cache. If the folder
+`~/.claude/plugins/cache/agent-orrery/agent-orrery/0.1.0` is still there after you restart
+Claude Code, you can delete it.
 
 ## Commands
 
@@ -94,6 +111,8 @@ The bridge is a small Node program with no dependencies. The plugin starts it on
 - The page writes agent names and labels with `textContent` only.
 - The bridge exits when no snapshot arrives for 30 seconds, or when Claude Code exits.
 
+Other plugins that you install run with your rights. They are outside this threat model.
+
 ## Development
 
 ```sh
@@ -101,13 +120,17 @@ npm install
 npm run dev          # Vite dev server for the page
 npm test             # unit tests, bridge tests, plugin tests
 npm run typecheck
-npm run build        # builds web/dist
+npm run build        # builds plugin/web/dist
 npm run smoke        # builds, then checks the bridge path and the demo look in headless Chromium
 npm run frametime    # frame times in a headed browser (a window opens briefly)
 ```
 
-`web/dist/` is committed, so a marketplace install works without a build. Run
+`plugin/web/dist/` is committed, so a marketplace install works without a build. Run
 `npm run build` before each release.
+
+To try the plugin from your working copy, run `claude --plugin-dir ./plugin`.
+
+The tests live in `web/test`, `tests/` and `plugin/tests`.
 
 The page accepts these URL parameters:
 
